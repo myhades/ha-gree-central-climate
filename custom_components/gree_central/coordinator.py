@@ -13,28 +13,14 @@ from .const import (
     CONF_CONTROLLER_MAC,
     CONF_FAKE_SERVER,
     CONF_TEMP_SENSORS,
-    DEFAULT_CONTROLLER_NAME,
     DEFAULT_MANUFACTURER,
     DEFAULT_SCAN_INTERVAL,
-    controller_entry_title,
     controller_identifier,
     indoor_identifier,
 )
 from .models import GreeDataSnapshot
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _should_migrate_controller_name(current_name: str | None, mac: str) -> bool:
-    """Return whether a controller device name should be updated to the new default."""
-    if current_name is None:
-        return True
-
-    legacy_names = {
-        DEFAULT_CONTROLLER_NAME,
-        f"Gree {mac.upper()}",
-    }
-    return current_name in legacy_names
 
 
 class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
@@ -118,12 +104,10 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
             new_data[CONF_CONTROLLER_MAC] = controller_mac
             changed = True
 
-        title = controller_entry_title(controller.mac)
-        if changed or title != self.config_entry.title:
+        if changed:
             self.hass.config_entries.async_update_entry(
                 self.config_entry,
                 data=new_data,
-                title=title,
             )
 
     @callback
@@ -148,19 +132,7 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         if controller_device is None:
             controller_kwargs["name"] = controller.name
 
-        controller_device = device_registry.async_get_or_create(
-            **controller_kwargs
-        )
-
-        if (
-            controller_device.name_by_user is None
-            and _should_migrate_controller_name(controller_device.name, controller.mac)
-            and controller_device.name != controller.name
-        ):
-            device_registry.async_update_device(
-                controller_device.id,
-                name=controller.name,
-            )
+        device_registry.async_get_or_create(**controller_kwargs)
 
         for snapshot in self.data.devices.values():
             device = snapshot.info
