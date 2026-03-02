@@ -53,7 +53,6 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         """Connect once before entities are created."""
         snapshot = await self.client.async_connect()
         self.async_set_updated_data(snapshot)
-        self.async_sync_entry()
         self.async_sync_device_registry()
 
     async def async_shutdown(self) -> None:
@@ -71,7 +70,6 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
             raise UpdateFailed(str(err)) from err
 
         self.async_set_updated_data(snapshot)
-        self.async_sync_entry()
         self.async_sync_device_registry()
 
     async def _async_update_data(self) -> GreeDataSnapshot:
@@ -80,35 +78,13 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         except GreeBridgeError as err:
             raise UpdateFailed(str(err)) from err
 
-        self.async_sync_entry()
         self.async_sync_device_registry()
         return snapshot
 
     @callback
     def async_sync_entry(self) -> None:
-        """Persist runtime-resolved host metadata back into the config entry."""
-        controller = self.client.controller
-        host = self.client.host
-        if controller is None or host is None:
-            return
-
-        new_data = dict(self.config_entry.data)
-        changed = False
-
-        if new_data.get(CONF_HOST) != host:
-            new_data[CONF_HOST] = host
-            changed = True
-
-        controller_mac = controller.mac.lower()
-        if new_data.get(CONF_CONTROLLER_MAC) != controller_mac:
-            new_data[CONF_CONTROLLER_MAC] = controller_mac
-            changed = True
-
-        if changed:
-            self.hass.config_entries.async_update_entry(
-                self.config_entry,
-                data=new_data,
-            )
+        """Do not mutate config-entry metadata during runtime."""
+        return
 
     @callback
     def async_sync_device_registry(self) -> None:

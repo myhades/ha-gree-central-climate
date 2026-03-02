@@ -4,7 +4,11 @@ import logging
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    OptionsFlowWithConfigEntry,
+)
 from homeassistant.const import CONF_HOST
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
@@ -90,11 +94,11 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class GreeOptionsFlow(OptionsFlow):
+class GreeOptionsFlow(OptionsFlowWithConfigEntry):
     """Options flow for Gree Central Climate."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:
-        self.config_entry = config_entry
+        super().__init__(config_entry)
         self._pending_fake_server = config_entry.options.get(CONF_FAKE_SERVER, "")
         self._pending_sensor_map = dict(config_entry.options.get(CONF_TEMP_SENSORS, {}))
         self._subdevice_macs: list[str] = []
