@@ -1,0 +1,16 @@
+{
+  "domain": "gree_central",
+  "name": "Gree Central Climate",
+  "version": "0.1.0",
+  "config_flow": true,
+  "documentation": "https://github.com/myhades/ha-gree-central-climate",
+  "issue_tracker": "https://github.com/myhades/ha-gree-central-climate/issues",
+  "codeowners": [
+    "@myhades"
+  ],
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "requirements": [
+    "pycryptodome>=3.20.0"
+  ]
+}

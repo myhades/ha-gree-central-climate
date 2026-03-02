@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.climate import ClimateEntity
+from homeassistant.components.climate.const import (
+    FAN_AUTO,
+    FAN_HIGH,
+    FAN_LOW,
+    FAN_MIDDLE,
+    ClimateEntityFeature,
+    HVACMode,
+    PRESET_NONE,
+    PRESET_SLEEP,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import (
+    ATTR_TEMPERATURE,
+    ATTR_UNIT_OF_MEASUREMENT,
+    PRECISION_WHOLE,
+    UnitOfTemperature,
+)
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util.unit_conversion import TemperatureConverter
+
+from .const import (
+    DEFAULT_CURRENT_TEMPERATURE,
+    DEFAULT_MANUFACTURER,
+    DEFAULT_TARGET_TEMP_STEP,
+    MAX_TEMP,
+    MIN_TEMP,
+    climate_unique_id,
+    controller_identifier,
+    indoor_identifier,
+)
+from .coordinator import GreeCoordinator
+from .utils import maybe_float
+
+HVAC_MODES = [
+    HVACMode.AUTO,
+    HVACMode.COOL,
+    HVACMode.DRY,
+    HVACMode.FAN_ONLY,
+    HVACMode.HEAT,
+    HVACMode.OFF,
+]
+FAN_MODES = [FAN_AUTO, FAN_LOW, "medium-low", FAN_MIDDLE, "medium-high", FAN_HIGH]
+PRESET_MODES = [PRESET_NONE, PRESET_SLEEP]
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up Gree climate entities from a config entry."""
+    coordinator: GreeCoordinator = entry.runtime_data
+    async_add_entities(
+        [GreeClimateEntity(coordinator, mac) for mac in coordinator.client.subdevice_macs]
+    )
+
+
+class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
+    """Representation of one indoor Gree climate unit."""
+
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_hvac_modes = HVAC_MODES
+    _attr_fan_modes = FAN_MODES
+    _attr_preset_modes = PRESET_MODES
+    _attr_supported_features = (
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.FAN_MODE
+        | ClimateEntityFeature.PRESET_MODE
+        | ClimateEntityFeature.TURN_OFF
+        | ClimateEntityFeature.TURN_ON
+    )
+    _attr_target_temperature_step = DEFAULT_TARGET_TEMP_STEP
+    _attr_precision = PRECISION_WHOLE
+    _attr_min_temp = MIN_TEMP
+    _attr_max_temp = MAX_TEMP
+    _enable_turn_on_off_backwards_compatibility = False
+
+    def __init__(self, coordinator: GreeCoordinator, subdevice_mac: str) -> None:
+        super().__init__(coordinator)
+        self._subdevice_mac = subdevice_mac
+        controller = coordinator.data.controller
+        assert controller is not None
+        self._attr_unique_id = climate_unique_id(controller.mac, subdevice_mac)
+        self._attr_temperature_unit = coordinator.hass.config.units.temperature_unit
+        self._current_temperature = DEFAULT_CURRENT_TEMPERATURE
+        self._temp_sensor_entity_id = coordinator.temp_sensor_map.get(subdevice_mac)
+
+    async def async_added_to_hass(self) -> None:
+        """Register sensor listeners after the entity is added."""
+        await super().async_added_to_hass()
+        if self._temp_sensor_entity_id is None:
+            return
+
+        self.async_on_remove(
+            async_track_state_change_event(
+                self.hass,
+                self._temp_sensor_entity_id,
+                self._async_handle_temp_sensor_change,
+            )
+        )
+        state = self.hass.states.get(self._temp_sensor_entity_id)
+        self._update_current_temperature_from_state(state)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.device_snapshot.state.available
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        controller = self.coordinator.data.controller
+        device = self.device_snapshot.info
+        assert controller is not None
+        return DeviceInfo(
+            identifiers={indoor_identifier(controller.mac, device.mac)},
+            manufacturer=device.manufacturer
+            or controller.manufacturer
+            or DEFAULT_MANUFACTURER,
+            model=device.model or device.model_id,
+            serial_number=device.mac,
+            sw_version=device.firmware or controller.firmware,
+            hw_version=device.catalog,
+            via_device=controller_identifier(controller.mac),
+        )
+
+    @property
+    def current_temperature(self) -> float | None:
+        return self._current_temperature
+
+    @property
+    def target_temperature(self) -> float:
+        options = self.device_snapshot.state.options
+        value = float(options.get("SetTem", 26))
+        decimal = options.get("Add0.1", 0)
+        if decimal:
+            value += int(decimal) * 0.1
+        return value
+
+    @property
+    def hvac_mode(self) -> HVACMode:
+        options = self.device_snapshot.state.options
+        if options.get("Pow", 0) == 0:
+            return HVACMode.OFF
+        index = options.get("Mod", 0)
+        if 0 <= index < len(HVAC_MODES) - 1:
+            return HVAC_MODES[index]
+        return HVACMode.OFF
+
+    @property
+    def fan_mode(self) -> str:
+        index = self.device_snapshot.state.options.get("WdSpd", 0)
+        if 0 <= index < len(FAN_MODES):
+            return FAN_MODES[index]
+        return FAN_AUTO
+
+    @property
+    def preset_mode(self) -> str:
+        if self.device_snapshot.state.options.get("SwhSlp", 0) != 0:
+            return PRESET_SLEEP
+        return PRESET_NONE
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        controller = self.coordinator.data.controller
+        device = self.device_snapshot.info
+        assert controller is not None
+
+        attributes: dict[str, Any] = {
+            "device_mac": device.mac,
+            "controller_mac": controller.mac,
+        }
+
+        if self._temp_sensor_entity_id:
+            attributes["temperature_sensor_entity_id"] = self._temp_sensor_entity_id
+        if device.model:
+            attributes["device_model"] = device.model
+        if device.model_id:
+            attributes["device_model_id"] = device.model_id
+        if device.firmware:
+            attributes["device_firmware"] = device.firmware
+        if controller.model:
+            attributes["controller_model"] = controller.model
+        if controller.model_id:
+            attributes["controller_model_id"] = controller.model_id
+        if controller.firmware:
+            attributes["controller_firmware"] = controller.firmware
+
+        return attributes
+
+    async def async_turn_on(self) -> None:
+        await self.coordinator.async_send_command(self._subdevice_mac, {"Pow": 1})
+
+    async def async_turn_off(self) -> None:
+        await self.coordinator.async_send_command(self._subdevice_mac, {"Pow": 0})
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        temperature = kwargs.get(ATTR_TEMPERATURE)
+        if temperature is None:
+            return
+
+        integer = int(temperature)
+        decimal = int(round((temperature - integer) * 10))
+        await self.coordinator.async_send_command(
+            self._subdevice_mac,
+            {"SetTem": integer, "Add0.1": decimal},
+        )
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode == HVACMode.OFF:
+            await self.coordinator.async_send_command(self._subdevice_mac, {"Pow": 0})
+            return
+
+        await self.coordinator.async_send_command(
+            self._subdevice_mac,
+            {"Mod": HVAC_MODES.index(hvac_mode), "Pow": 1},
+        )
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        await self.coordinator.async_send_command(
+            self._subdevice_mac,
+            {"WdSpd": FAN_MODES.index(fan_mode)},
+        )
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        if preset_mode == PRESET_SLEEP:
+            await self.coordinator.async_send_command(
+                self._subdevice_mac,
+                {"SwhSlp": 1, "Quiet": 1},
+            )
+            return
+
+        await self.coordinator.async_send_command(
+            self._subdevice_mac,
+            {"SwhSlp": 0, "Quiet": 0},
+        )
+
+    @property
+    def device_snapshot(self):
+        return self.coordinator.data.devices[self._subdevice_mac]
+
+    @callback
+    def _async_handle_temp_sensor_change(self, event: Any) -> None:
+        self._update_current_temperature_from_state(event.data["new_state"])
+
+    @callback
+    def _update_current_temperature_from_state(self, state: Any) -> None:
+        if state is None:
+            self._set_default_current_temperature()
+            return
+
+        value = maybe_float(state.state)
+        if value is None:
+            self._set_default_current_temperature()
+            return
+
+        source_unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+        if source_unit in (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT):
+            value = TemperatureConverter.convert(
+                value,
+                source_unit,
+                self._attr_temperature_unit,
+            )
+
+        self._current_temperature = value
+        self.async_write_ha_state()
+
+    @callback
+    def _set_default_current_temperature(self) -> None:
+        self._current_temperature = DEFAULT_CURRENT_TEMPERATURE
+        self.async_write_ha_state()

@@ -1,0 +1,45 @@
+{
+  "title": "Gree Central Climate",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Gree Central Climate Setup",
+        "description": "Enter the controller IP address; leave it blank to automatically discover.",
+        "data": {
+          "host": "Controller IP address"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the Gree controller",
+      "invalid_host": "Enter a valid IP address",
+      "multiple_controllers_found": "More than one controller responded. Enter the target IP address.",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "already_configured": "This controller is already configured"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Runtime options",
+        "description": "Configure the fake server IP; leave it blank to disable. Indoor-unit temperature sensors are configured on the following steps.",
+        "data": {
+          "fake_server": "Fake server IP address"
+        }
+      },
+      "temp_sensor": {
+        "title": "Temperature sensor",
+        "description": "Set the temperature sensor entity for {device_name} ({device_mac}); leave it blank to use the fallback value.",
+        "data": {
+          "temp_sensor": "Temperature sensor entity ID"
+        }
+      }
+    },
+    "error": {
+      "invalid_host": "Enter a valid IP address",
+      "invalid_entity_id": "Enter a valid entity_id"
+    }
+  }
+}
