@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Connect to Gree controller",
-        "description": "Enter the controller IP to skip broadcast discovery. Leave it blank to discover automatically.",
+        "description": "Enter the controller IP address.",
         "data": {
           "host": "Controller IP address"
         }
@@ -13,7 +13,6 @@
     "error": {
       "cannot_connect": "Failed to connect to the Gree controller",
       "invalid_host": "Enter a valid IP address",
-      "multiple_controllers_found": "More than one controller responded. Enter the target IP address.",
       "unknown": "Unexpected error"
     },
     "abort": {

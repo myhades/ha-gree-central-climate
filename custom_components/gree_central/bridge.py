@@ -12,7 +12,6 @@ from homeassistant.core import HomeAssistant, callback
 from .ciper import CIPER_KEY, ciperDecrypt, ciperEncrypt
 from .const import (
     BIND_TIMEOUT,
-    BROADCAST_ADDRESS,
     COMMAND_TIMEOUT,
     DEFAULT_MANUFACTURER,
     DEFAULT_PORT,
@@ -44,10 +43,6 @@ class GreeBridgeError(Exception):
 
 class CannotConnect(GreeBridgeError):
     """Raised when the integration cannot reach the controller."""
-
-
-class MultipleControllersFound(GreeBridgeError):
-    """Raised when broadcast discovery returns multiple controllers."""
 
 
 class GreeProtocolClient:
@@ -226,18 +221,23 @@ class GreeProtocolClient:
         device_lock = self._device_locks.setdefault(subdevice_mac, asyncio.Lock())
         async with device_lock:
             response_waiter = self._create_waiter(self._response_waiters, subdevice_mac)
-            await self._async_send_packed_message(
-                {
-                    "opt": list(options),
-                    "p": [int(value) for value in options.values()],
-                    "t": "cmd",
-                    "sub": subdevice_mac,
-                }
-            )
             try:
-                await asyncio.wait_for(response_waiter, COMMAND_TIMEOUT)
-            except TimeoutError as err:
-                raise CannotConnect("Timed out waiting for command response") from err
+                await self._async_send_packed_message(
+                    {
+                        "opt": list(options),
+                        "p": [int(value) for value in options.values()],
+                        "t": "cmd",
+                        "sub": subdevice_mac,
+                    }
+                )
+                try:
+                    await asyncio.wait_for(response_waiter, COMMAND_TIMEOUT)
+                except TimeoutError as err:
+                    raise CannotConnect("Timed out waiting for command response") from err
+            finally:
+                self._discard_waiter(
+                    self._response_waiters, subdevice_mac, response_waiter
+                )
 
             await self.async_refresh_subdevice(subdevice_mac)
             return self.snapshot
@@ -245,21 +245,31 @@ class GreeProtocolClient:
     async def async_refresh_subdevice(self, subdevice_mac: str) -> None:
         """Refresh status for one indoor unit."""
         status_waiter = self._create_waiter(self._status_waiters, subdevice_mac)
-        await self._async_send_packed_message(self._build_status_request(subdevice_mac))
         try:
-            await asyncio.wait_for(status_waiter, STATUS_TIMEOUT)
-        except TimeoutError as err:
-            self._mark_unavailable(subdevice_mac)
-            raise CannotConnect("Timed out waiting for status") from err
+            await self._async_send_packed_message(
+                self._build_status_request(subdevice_mac)
+            )
+            try:
+                await asyncio.wait_for(status_waiter, STATUS_TIMEOUT)
+            except TimeoutError as err:
+                self._mark_unavailable(subdevice_mac)
+                raise CannotConnect("Timed out waiting for status") from err
+        finally:
+            self._discard_waiter(self._status_waiters, subdevice_mac, status_waiter)
 
     async def _async_open_udp_socket(self) -> None:
         if self._udp_socket is not None:
             return
 
-        udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        udp_socket.bind(("0.0.0.0", 0))
-        udp_socket.setblocking(False)
+        udp_socket: socket.socket | None = None
+        try:
+            udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp_socket.bind(("0.0.0.0", 0))
+            udp_socket.setblocking(False)
+        except OSError as err:
+            if udp_socket is not None:
+                udp_socket.close()
+            raise CannotConnect(f"Unable to open UDP socket: {err}") from err
 
         self._udp_socket = udp_socket
         self._udp_task = asyncio.create_task(self._async_udp_reader())
@@ -339,11 +349,10 @@ class GreeProtocolClient:
         if not mac:
             return False
 
-        if self._scan_collecting:
-            if self._scan_target is None or host == self._scan_target:
-                self._scan_results[host] = (host, payload)
-                if self._scan_event is not None:
-                    self._scan_event.set()
+        if self._scan_collecting and host == self._scan_target:
+            self._scan_results[host] = (host, payload)
+            if self._scan_event is not None:
+                self._scan_event.set()
 
         if self._expected_controller_mac and mac != self._expected_controller_mac:
             return False
@@ -435,23 +444,14 @@ class GreeProtocolClient:
         return changed
 
     def _handle_status_message(self, payload: dict[str, Any]) -> bool:
-        mac = str(payload.get("mac", "")).lower()
-        if not mac:
-            return False
-
-        state = self._states.setdefault(mac, GreeSubDeviceState())
-        changed = not state.available
-        state.available = True
-
-        for key, value in zip(payload.get("cols", []), payload.get("dat", []), strict=False):
-            coerced = coerce_int(value)
-            if state.options.get(key) != coerced:
-                state.options[key] = coerced
-                changed = True
-
-        return changed
+        return self._handle_option_state_message(payload, "cols", "dat")
 
     def _handle_response_message(self, payload: dict[str, Any]) -> bool:
+        return self._handle_option_state_message(payload, "opt", "val")
+
+    def _handle_option_state_message(
+        self, payload: dict[str, Any], option_key: str, value_key: str
+    ) -> bool:
         mac = str(payload.get("mac", "")).lower()
         if not mac:
             return False
@@ -460,7 +460,9 @@ class GreeProtocolClient:
         changed = not state.available
         state.available = True
 
-        for key, value in zip(payload.get("opt", []), payload.get("val", []), strict=False):
+        for key, value in zip(
+            payload.get(option_key, []), payload.get(value_key, []), strict=False
+        ):
             coerced = coerce_int(value)
             if state.options.get(key) != coerced:
                 state.options[key] = coerced
@@ -469,42 +471,26 @@ class GreeProtocolClient:
         return changed
 
     async def _async_discover_controller(self) -> None:
+        if self._configured_host is None:
+            raise CannotConnect("Controller IP address is required")
+
         results = await self._async_scan(self._configured_host)
-        if not results and self._expected_controller_mac:
-            broadcast_results = await self._async_scan(None)
-            results = [
-                item
-                for item in broadcast_results
-                if str(item[1].get("mac", "")).lower() == self._expected_controller_mac
-            ]
 
         if not results:
-            raise CannotConnect("No Gree controller responded to discovery")
-
-        if self._configured_host is None and self._expected_controller_mac is None and len(results) > 1:
-            raise MultipleControllersFound(
-                "More than one Gree controller responded to broadcast discovery"
-            )
+            raise CannotConnect("No Gree controller responded at the configured IP")
 
         host, payload = results[0]
         self._handle_dev_message(payload, host)
 
-    async def _async_scan(
-        self, target_host: str | None
-    ) -> list[tuple[str, dict[str, Any]]]:
+    async def _async_scan(self, target_host: str) -> list[tuple[str, dict[str, Any]]]:
         self._scan_collecting = True
         self._scan_target = target_host
         self._scan_results = {}
         self._scan_event = asyncio.Event()
 
         try:
-            await self._async_send_udp(
-                {"t": "scan"}, target_host or BROADCAST_ADDRESS
-            )
-            if target_host is not None:
-                await asyncio.wait_for(self._scan_event.wait(), DISCOVERY_TIMEOUT)
-            else:
-                await asyncio.sleep(DISCOVERY_TIMEOUT)
+            await self._async_send_udp({"t": "scan"}, target_host)
+            await asyncio.wait_for(self._scan_event.wait(), DISCOVERY_TIMEOUT)
         except TimeoutError:
             pass
         finally:
@@ -566,20 +552,24 @@ class GreeProtocolClient:
             for mac in self._subdevices
         }
 
-        for index, mac in enumerate(self._subdevices):
-            await self._async_send_packed_message(self._build_status_request(mac))
-            if index < len(self._subdevices) - 1:
-                await asyncio.sleep(REQUEST_SPACING)
+        try:
+            for index, mac in enumerate(self._subdevices):
+                await self._async_send_packed_message(self._build_status_request(mac))
+                if index < len(self._subdevices) - 1:
+                    await asyncio.sleep(REQUEST_SPACING)
 
-        results = await asyncio.gather(
-            *(
-                self._async_wait_for_status(mac, waiter)
-                for mac, waiter in status_waiters.items()
+            results = await asyncio.gather(
+                *(
+                    self._async_wait_for_status(mac, waiter)
+                    for mac, waiter in status_waiters.items()
+                )
             )
-        )
-        responders = sum(results)
-        if responders == 0:
-            raise CannotConnect("No indoor unit status was received")
+            responders = sum(results)
+            if responders == 0:
+                raise CannotConnect("No indoor unit status was received")
+        finally:
+            for mac, waiter in status_waiters.items():
+                self._discard_waiter(self._status_waiters, mac, waiter)
 
     async def _async_wait_for_status(
         self, subdevice_mac: str, waiter: asyncio.Future[None]
@@ -589,6 +579,8 @@ class GreeProtocolClient:
         except TimeoutError:
             self._mark_unavailable(subdevice_mac)
             return 0
+        finally:
+            self._discard_waiter(self._status_waiters, subdevice_mac, waiter)
         return 1
 
     def _build_status_request(self, subdevice_mac: str) -> dict[str, Any]:
@@ -633,17 +625,23 @@ class GreeProtocolClient:
         ):
             return
 
+        if self._host is None:
+            raise CannotConnect("Controller host is unavailable")
+
         await self._async_send_udp(payload, self._host)
 
     async def _async_send_udp(self, payload: dict[str, Any], host: str) -> None:
         if self._udp_socket is None:
             await self._async_open_udp_socket()
         assert self._udp_socket is not None
-        await asyncio.get_running_loop().sock_sendto(
-            self._udp_socket,
-            json.dumps(payload, separators=(",", ":")).encode("utf-8"),
-            (host, DEFAULT_PORT),
-        )
+        try:
+            await asyncio.get_running_loop().sock_sendto(
+                self._udp_socket,
+                json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+                (host, DEFAULT_PORT),
+            )
+        except OSError as err:
+            raise CannotConnect(f"Failed to send UDP packet to {host}: {err}") from err
 
     def _mark_unavailable(self, subdevice_mac: str) -> None:
         state = self._states.setdefault(subdevice_mac, GreeSubDeviceState())
@@ -669,15 +667,29 @@ class GreeProtocolClient:
             if not future.done():
                 future.set_result(None)
 
+    def _discard_waiter(
+        self,
+        waiters: defaultdict[str, list[asyncio.Future[None]]],
+        subdevice_mac: str,
+        waiter: asyncio.Future[None],
+    ) -> None:
+        bucket = waiters.get(subdevice_mac)
+        if bucket is None:
+            return
+        try:
+            bucket.remove(waiter)
+        except ValueError:
+            return
+        if not bucket:
+            waiters.pop(subdevice_mac, None)
+
     @callback
     def _notify_listeners(self) -> None:
         for listener in tuple(self._listeners):
             listener()
 
 
-async def async_validate_connection(
-    hass: HomeAssistant, host: str | None
-) -> GreeDataSnapshot:
+async def async_validate_connection(hass: HomeAssistant, host: str) -> GreeDataSnapshot:
     """Run a one-shot connection check for config flow."""
     client = GreeProtocolClient(hass, host)
     try:

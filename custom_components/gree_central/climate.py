@@ -25,9 +25,11 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
+    CONF_CONTROLLER_MAC,
     DEFAULT_CURRENT_TEMPERATURE,
     DEFAULT_MANUFACTURER,
     DEFAULT_TARGET_TEMP_STEP,
@@ -35,6 +37,7 @@ from .const import (
     MIN_TEMP,
     climate_unique_id,
     controller_identifier,
+    default_indoor_name,
     indoor_identifier,
 )
 from .coordinator import GreeCoordinator
@@ -89,8 +92,12 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         super().__init__(coordinator)
         self._subdevice_mac = subdevice_mac
         controller = coordinator.data.controller
-        assert controller is not None
-        self._attr_unique_id = climate_unique_id(controller.mac, subdevice_mac)
+        controller_mac = (
+            controller.mac
+            if controller is not None
+            else coordinator.config_entry.data.get(CONF_CONTROLLER_MAC, "unknown")
+        )
+        self._attr_unique_id = climate_unique_id(controller_mac, subdevice_mac)
         self._attr_temperature_unit = coordinator.hass.config.units.temperature_unit
         self._current_temperature = DEFAULT_CURRENT_TEMPERATURE
         self._temp_sensor_entity_id = coordinator.temp_sensor_map.get(subdevice_mac)
@@ -113,13 +120,28 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self.device_snapshot.state.available
+        snapshot = self.device_snapshot
+        return super().available and snapshot is not None and snapshot.state.available
 
     @property
-    def device_info(self) -> DeviceInfo:
+    def device_info(self) -> DeviceInfo | None:
         controller = self.coordinator.data.controller
-        device = self.device_snapshot.info
-        assert controller is not None
+        if controller is None:
+            return None
+
+        snapshot = self.device_snapshot
+        if snapshot is None:
+            return DeviceInfo(
+                identifiers={indoor_identifier(controller.mac, self._subdevice_mac)},
+                name=default_indoor_name(self._subdevice_mac),
+                manufacturer=controller.manufacturer or DEFAULT_MANUFACTURER,
+                serial_number=self._subdevice_mac,
+                sw_version=controller.firmware,
+                hw_version=controller.catalog,
+                via_device=controller_identifier(controller.mac),
+            )
+
+        device = snapshot.info
         return DeviceInfo(
             identifiers={indoor_identifier(controller.mac, device.mac)},
             manufacturer=device.manufacturer
@@ -138,7 +160,11 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
 
     @property
     def target_temperature(self) -> float:
-        options = self.device_snapshot.state.options
+        snapshot = self.device_snapshot
+        if snapshot is None:
+            return float(DEFAULT_CURRENT_TEMPERATURE)
+
+        options = snapshot.state.options
         value = float(options.get("SetTem", 26))
         decimal = options.get("Add0.1", 0)
         if decimal:
@@ -147,7 +173,11 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode:
-        options = self.device_snapshot.state.options
+        snapshot = self.device_snapshot
+        if snapshot is None:
+            return HVACMode.OFF
+
+        options = snapshot.state.options
         if options.get("Pow", 0) == 0:
             return HVACMode.OFF
         index = options.get("Mod", 0)
@@ -157,22 +187,40 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
 
     @property
     def fan_mode(self) -> str:
-        index = self.device_snapshot.state.options.get("WdSpd", 0)
+        snapshot = self.device_snapshot
+        if snapshot is None:
+            return FAN_AUTO
+
+        index = snapshot.state.options.get("WdSpd", 0)
         if 0 <= index < len(FAN_MODES):
             return FAN_MODES[index]
         return FAN_AUTO
 
     @property
     def preset_mode(self) -> str:
-        if self.device_snapshot.state.options.get("SwhSlp", 0) != 0:
+        snapshot = self.device_snapshot
+        if snapshot is None:
+            return PRESET_NONE
+
+        if snapshot.state.options.get("SwhSlp", 0) != 0:
             return PRESET_SLEEP
         return PRESET_NONE
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         controller = self.coordinator.data.controller
-        device = self.device_snapshot.info
-        assert controller is not None
+        snapshot = self.device_snapshot
+        if controller is None:
+            return {"device_mac": self._subdevice_mac}
+
+        if snapshot is None:
+            return {
+                "device_mac": self._subdevice_mac,
+                "controller_mac": controller.mac,
+                "device_missing": True,
+            }
+
+        device = snapshot.info
 
         attributes: dict[str, Any] = {
             "device_mac": device.mac,
@@ -215,6 +263,9 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         )
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode not in HVAC_MODES:
+            raise HomeAssistantError(f"Unsupported HVAC mode: {hvac_mode}")
+
         if hvac_mode == HVACMode.OFF:
             await self.coordinator.async_send_command(self._subdevice_mac, {"Pow": 0})
             return
@@ -225,6 +276,9 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         )
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
+        if fan_mode not in FAN_MODES:
+            raise HomeAssistantError(f"Unsupported fan mode: {fan_mode}")
+
         await self.coordinator.async_send_command(
             self._subdevice_mac,
             {"WdSpd": FAN_MODES.index(fan_mode)},
@@ -245,7 +299,10 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
 
     @property
     def device_snapshot(self):
-        return self.coordinator.data.devices[self._subdevice_mac]
+        data = self.coordinator.data
+        if data is None:
+            return None
+        return data.devices.get(self._subdevice_mac)
 
     @callback
     def _async_handle_temp_sensor_change(self, event: Any) -> None:

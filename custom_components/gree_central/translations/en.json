@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Gree Central Climate Setup",
-        "description": "Enter the controller IP address; leave it blank to automatically discover.",
+        "description": "Enter the controller IP address.",
         "data": {
           "host": "Controller IP address"
         }
@@ -13,7 +13,6 @@
     "error": {
       "cannot_connect": "Failed to connect to the Gree controller",
       "invalid_host": "Enter a valid IP address",
-      "multiple_controllers_found": "More than one controller responded. Enter the target IP address.",
       "unknown": "Unexpected error"
     },
     "abort": {

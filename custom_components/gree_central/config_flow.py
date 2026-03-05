@@ -14,7 +14,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import device_registry as dr
 
-from .bridge import CannotConnect, MultipleControllersFound, async_validate_connection
+from .bridge import CannotConnect, async_validate_connection
 from .const import (
     CONF_CONTROLLER_MAC,
     CONF_FAKE_SERVER,
@@ -44,13 +44,11 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             host = clean_host(user_input.get(CONF_HOST))
-            if host is not None and not is_valid_ip_address(host):
+            if host is None or not is_valid_ip_address(host):
                 errors[CONF_HOST] = "invalid_host"
             else:
                 try:
                     snapshot = await async_validate_connection(self.hass, host)
-                except MultipleControllersFound:
-                    errors["base"] = "multiple_controllers_found"
                 except CannotConnect:
                     errors["base"] = "cannot_connect"
                 except Exception:  # pragma: no cover - defensive fallback
@@ -58,23 +56,24 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "unknown"
                 else:
                     controller = snapshot.controller
-                    assert controller is not None
+                    if controller is None:
+                        errors["base"] = "cannot_connect"
+                    else:
+                        await self.async_set_unique_id(controller.mac.lower())
+                        self._abort_if_unique_id_configured(
+                            updates={
+                                CONF_HOST: controller.host,
+                                CONF_CONTROLLER_MAC: controller.mac.lower(),
+                            }
+                        )
 
-                    await self.async_set_unique_id(controller.mac.lower())
-                    self._abort_if_unique_id_configured(
-                        updates={
-                            CONF_HOST: controller.host,
-                            CONF_CONTROLLER_MAC: controller.mac.lower(),
-                        }
-                    )
-
-                    return self.async_create_entry(
-                        title=controller_entry_title(controller.mac),
-                        data={
-                            CONF_HOST: controller.host,
-                            CONF_CONTROLLER_MAC: controller.mac.lower(),
-                        },
-                    )
+                        return self.async_create_entry(
+                            title=controller_entry_title(controller.mac),
+                            data={
+                                CONF_HOST: controller.host,
+                                CONF_CONTROLLER_MAC: controller.mac.lower(),
+                            },
+                        )
 
         suggested_host = ""
         if user_input is not None:
@@ -84,9 +83,9 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(
+                    vol.Required(
                         CONF_HOST,
-                        description={"suggested_value": suggested_host},
+                        default=suggested_host,
                     ): str,
                 }
             ),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
@@ -43,6 +44,7 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
             fake_server_ip=config_entry.options.get(CONF_FAKE_SERVER),
         )
         self._remove_listener = self.client.async_add_listener(self._handle_client_push)
+        self._device_registry_signature: tuple[Any, ...] | None = None
 
     @property
     def temp_sensor_map(self) -> dict[str, str]:
@@ -53,7 +55,7 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         """Connect once before entities are created."""
         snapshot = await self.client.async_connect()
         self.async_set_updated_data(snapshot)
-        self.async_sync_device_registry()
+        self._maybe_sync_device_registry(snapshot)
 
     async def async_shutdown(self) -> None:
         """Stop background resources."""
@@ -70,7 +72,7 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
             raise UpdateFailed(str(err)) from err
 
         self.async_set_updated_data(snapshot)
-        self.async_sync_device_registry()
+        self._maybe_sync_device_registry(snapshot)
 
     async def _async_update_data(self) -> GreeDataSnapshot:
         try:
@@ -78,21 +80,21 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         except GreeBridgeError as err:
             raise UpdateFailed(str(err)) from err
 
-        self.async_sync_device_registry()
+        self._maybe_sync_device_registry(snapshot)
         return snapshot
 
     @callback
-    def async_sync_entry(self) -> None:
-        """Do not mutate config-entry metadata during runtime."""
-        return
-
-    @callback
-    def async_sync_device_registry(self) -> None:
+    def async_sync_device_registry(
+        self, data_snapshot: GreeDataSnapshot | None = None
+    ) -> None:
         """Create or update devices in the HA device registry."""
-        if self.data is None or self.data.controller is None:
+        if data_snapshot is None:
+            data_snapshot = self.data
+
+        if data_snapshot is None or data_snapshot.controller is None:
             return
 
-        controller = self.data.controller
+        controller = data_snapshot.controller
         device_registry = dr.async_get(self.hass)
         controller_id = controller_identifier(controller.mac)
         controller_device = device_registry.async_get_device(identifiers={controller_id})
@@ -110,8 +112,8 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
 
         device_registry.async_get_or_create(**controller_kwargs)
 
-        for snapshot in self.data.devices.values():
-            device = snapshot.info
+        for device_snapshot in data_snapshot.devices.values():
+            device = device_snapshot.info
             indoor_id = indoor_identifier(controller.mac, device.mac)
             indoor_device = device_registry.async_get_device(identifiers={indoor_id})
             indoor_kwargs = {
@@ -137,3 +139,48 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
     def _handle_client_push(self) -> None:
         snapshot = self.client.snapshot
         self.async_set_updated_data(snapshot)
+        self._maybe_sync_device_registry(snapshot)
+
+    @callback
+    def _maybe_sync_device_registry(self, snapshot: GreeDataSnapshot) -> None:
+        signature = self._build_device_registry_signature(snapshot)
+        if signature == self._device_registry_signature:
+            return
+        self._device_registry_signature = signature
+        self.async_sync_device_registry(snapshot)
+
+    @staticmethod
+    def _build_device_registry_signature(
+        snapshot: GreeDataSnapshot,
+    ) -> tuple[Any, ...]:
+        controller = snapshot.controller
+        if controller is None:
+            return ("no_controller",)
+
+        devices = tuple(
+            sorted(
+                (
+                    mac,
+                    device.info.name,
+                    device.info.manufacturer,
+                    device.info.catalog,
+                    device.info.model,
+                    device.info.model_id,
+                    device.info.firmware,
+                )
+                for mac, device in snapshot.devices.items()
+            )
+        )
+
+        return (
+            controller.mac,
+            controller.host,
+            controller.name,
+            controller.sub_count,
+            controller.manufacturer,
+            controller.catalog,
+            controller.model,
+            controller.model_id,
+            controller.firmware,
+            devices,
+        )

@@ -24,9 +24,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     try:
         await coordinator.async_initialize()
-    except GreeBridgeError as err:
+    except (GreeBridgeError, OSError) as err:
         await coordinator.async_shutdown()
         raise ConfigEntryNotReady(str(err)) from err
+    except Exception:
+        await coordinator.async_shutdown()
+        raise
 
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))

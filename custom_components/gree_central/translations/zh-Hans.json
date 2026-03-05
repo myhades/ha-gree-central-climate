@@ -4,16 +4,15 @@
     "step": {
       "user": {
         "title": "设置格力中央空调",
-        "description": "填写控制器 IP，留空时将尝试自动发现。",
+        "description": "请输入控制器 IP 地址。",
         "data": {
           "host": "控制器 IP 地址"
         }
       }
     },
     "error": {
-      "cannot_connect": "无法连接到控制器",
+      "cannot_connect": "无法连接到格力控制器",
       "invalid_host": "请输入有效的 IP 地址",
-      "multiple_controllers_found": "发现了多个控制器，请填写目标 IP 地址",
       "unknown": "发生未知错误"
     },
     "abort": {
@@ -26,12 +25,12 @@
         "title": "运行时选项",
         "description": "配置 fake server。各分机的温度传感器会在后续步骤中分别设置。",
         "data": {
-          "fake_server": "Fake server IP 地址 (留空则禁用)"
+          "fake_server": "Fake server IP 地址（留空则禁用）"
         }
       },
       "temp_sensor": {
         "title": "温度传感器",
-        "description": "为 {device_name} ({device_mac}) 设置温度传感器实体，留空则使用回退值。",
+        "description": "为 {device_name} ({device_mac}) 设置温度传感器实体，留空则使用默认回退值。单元 {current_index}/{total_devices}。",
         "data": {
           "temp_sensor": "温度传感器实体 ID"
         }
