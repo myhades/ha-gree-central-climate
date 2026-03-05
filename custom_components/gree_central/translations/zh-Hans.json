@@ -30,7 +30,7 @@
       },
       "temp_sensor": {
         "title": "温度传感器",
-        "description": "为 {device_name} ({device_mac}) 设置温度传感器实体，留空则使用默认回退值。单元 {current_index}/{total_devices}。",
+        "description": "为 {device_name} ({device_mac}) 设置温度传感器实体，留空则使用默认回退值。分机 {current_index}/{total_devices}。",
         "data": {
           "temp_sensor": "温度传感器实体 ID"
         }

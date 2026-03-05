@@ -30,7 +30,7 @@
       },
       "temp_sensor": {
         "title": "Temperature sensor",
-        "description": "Set the temperature sensor entity for {device_name} ({device_mac}); leave it blank to use the fallback value.",
+        "description": "Set the temperature sensor entity for {device_name} ({device_mac}). Leave it blank to use the fallback value. Unit {current_index}/{total_devices}.",
         "data": {
           "temp_sensor": "Temperature sensor entity ID"
         }
