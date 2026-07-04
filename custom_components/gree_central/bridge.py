@@ -17,6 +17,7 @@ from .const import (
     DEFAULT_PORT,
     DISCOVERY_TIMEOUT,
     REQUEST_SPACING,
+    STATUS_FAILURE_THRESHOLD,
     STATUS_TIMEOUT,
     SUBDEVICE_TIMEOUT,
     default_controller_name,
@@ -85,6 +86,7 @@ class GreeProtocolClient:
         self._status_waiters: defaultdict[str, list[asyncio.Future[None]]] = defaultdict(
             list
         )
+        self._status_failures: dict[str, int] = {}
         self._response_waiters: defaultdict[
             str, list[asyncio.Future[None]]
         ] = defaultdict(list)
@@ -252,7 +254,7 @@ class GreeProtocolClient:
             try:
                 await asyncio.wait_for(status_waiter, STATUS_TIMEOUT)
             except TimeoutError as err:
-                self._mark_unavailable(subdevice_mac)
+                self._record_status_timeout(subdevice_mac)
                 raise CannotConnect("Timed out waiting for status") from err
         finally:
             self._discard_waiter(self._status_waiters, subdevice_mac, status_waiter)
@@ -457,6 +459,7 @@ class GreeProtocolClient:
             return False
 
         state = self._states.setdefault(mac, GreeSubDeviceState())
+        self._status_failures[mac] = 0
         changed = not state.available
         state.available = True
 
@@ -538,6 +541,9 @@ class GreeProtocolClient:
         self._states = {
             mac: self._states.get(mac, GreeSubDeviceState()) for mac in self._subdevices
         }
+        self._status_failures = {
+            mac: self._status_failures.get(mac, 0) for mac in self._subdevices
+        }
 
     async def _async_request_subdevices(self, index: int) -> None:
         if self._controller is None:
@@ -577,7 +583,7 @@ class GreeProtocolClient:
         try:
             await asyncio.wait_for(waiter, STATUS_TIMEOUT)
         except TimeoutError:
-            self._mark_unavailable(subdevice_mac)
+            self._record_status_timeout(subdevice_mac)
             return 0
         finally:
             self._discard_waiter(self._status_waiters, subdevice_mac, waiter)
@@ -642,6 +648,12 @@ class GreeProtocolClient:
             )
         except OSError as err:
             raise CannotConnect(f"Failed to send UDP packet to {host}: {err}") from err
+
+    def _record_status_timeout(self, subdevice_mac: str) -> None:
+        failures = self._status_failures.get(subdevice_mac, 0) + 1
+        self._status_failures[subdevice_mac] = failures
+        if failures >= STATUS_FAILURE_THRESHOLD:
+            self._mark_unavailable(subdevice_mac)
 
     def _mark_unavailable(self, subdevice_mac: str) -> None:
         state = self._states.setdefault(subdevice_mac, GreeSubDeviceState())
