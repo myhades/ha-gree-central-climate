@@ -1,7 +1,7 @@
 {
   "domain": "gree_central",
   "name": "Gree Central Climate",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "config_flow": true,
   "documentation": "https://github.com/myhades/ha-gree-central-climate",
   "issue_tracker": "https://github.com/myhades/ha-gree-central-climate/issues",

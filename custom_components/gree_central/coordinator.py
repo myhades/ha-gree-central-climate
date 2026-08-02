@@ -100,6 +100,9 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         controller_device = device_registry.async_get_device(identifiers={controller_id})
         controller_kwargs = {
             "config_entry_id": self.config_entry.entry_id,
+            "connections": {
+                (dr.CONNECTION_NETWORK_MAC, dr.format_mac(controller.mac))
+            },
             "identifiers": {controller_id},
             "manufacturer": controller.manufacturer or DEFAULT_MANUFACTURER,
             "model": controller.model or controller.model_id,
