@@ -53,3 +53,18 @@ logger:
     custom_components.gree_central: debug
     custom_components.gree_central.climate: debug
 ```
+
+## Protocol Probe
+
+The repository includes a standalone, read-only diagnostic script. It discovers the
+controller, negotiates the local AES session, reads the sub-device list, samples the
+fields used by the integration, and probes additional status field names. It never
+sends a `cmd` packet.
+
+```powershell
+python scripts/probe_gree_controller.py 192.168.50.172 -v
+```
+
+Use `--deep` to test candidate field names individually. The generated
+`gree_probe_*.json` report contains raw envelopes and redacted decoded packets and is
+ignored by Git.

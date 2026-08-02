@@ -51,8 +51,29 @@ HVAC_MODES = [
     HVACMode.HEAT,
     HVACMode.OFF,
 ]
-FAN_MODES = [FAN_AUTO, FAN_LOW, "medium-low", FAN_MIDDLE, "medium-high", FAN_HIGH]
+FAN_MEDIUM_LOW = "medium_low"
+FAN_MEDIUM_HIGH = "medium_high"
+FAN_TURBO = "turbo"
+FAN_MODES = [
+    FAN_AUTO,
+    FAN_LOW,
+    FAN_MEDIUM_LOW,
+    FAN_MIDDLE,
+    FAN_MEDIUM_HIGH,
+    FAN_HIGH,
+    FAN_TURBO,
+]
+LEGACY_FAN_MODE_ALIASES = {
+    "medium-low": FAN_MEDIUM_LOW,
+    "medium-high": FAN_MEDIUM_HIGH,
+}
 PRESET_MODES = [PRESET_NONE, PRESET_SLEEP]
+
+TURBO_WIND_SPEED = 6
+TURBO_COMMAND_DISABLED = 0
+TURBO_COMMAND_ENABLED = 1
+# The gateway echoes command value 1 before settling to status value 7.
+TURBO_STATE_ENABLED_VALUES = frozenset((TURBO_COMMAND_ENABLED, 7))
 
 
 async def async_setup_entry(
@@ -72,6 +93,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
 
     _attr_has_entity_name = True
     _attr_name = None
+    _attr_translation_key = "indoor_unit"
     _attr_hvac_modes = HVAC_MODES
     _attr_fan_modes = FAN_MODES
     _attr_preset_modes = PRESET_MODES
@@ -191,8 +213,15 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         if snapshot is None:
             return FAN_AUTO
 
-        index = snapshot.state.options.get("WdSpd", 0)
-        if 0 <= index < len(FAN_MODES):
+        options = snapshot.state.options
+        if (
+            options.get("WdSpd") == TURBO_WIND_SPEED
+            and options.get("Tur") in TURBO_STATE_ENABLED_VALUES
+        ):
+            return FAN_TURBO
+
+        index = options.get("WdSpd", 0)
+        if 0 <= index < TURBO_WIND_SPEED:
             return FAN_MODES[index]
         return FAN_AUTO
 
@@ -276,12 +305,23 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         )
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
+        fan_mode = LEGACY_FAN_MODE_ALIASES.get(fan_mode, fan_mode)
         if fan_mode not in FAN_MODES:
             raise HomeAssistantError(f"Unsupported fan mode: {fan_mode}")
 
+        if fan_mode == FAN_TURBO:
+            await self.coordinator.async_send_command(
+                self._subdevice_mac,
+                {"WdSpd": TURBO_WIND_SPEED, "Tur": TURBO_COMMAND_ENABLED},
+            )
+            return
+
         await self.coordinator.async_send_command(
             self._subdevice_mac,
-            {"WdSpd": FAN_MODES.index(fan_mode)},
+            {
+                "WdSpd": FAN_MODES.index(fan_mode),
+                "Tur": TURBO_COMMAND_DISABLED,
+            },
         )
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:

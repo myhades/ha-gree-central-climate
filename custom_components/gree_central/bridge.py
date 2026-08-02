@@ -602,6 +602,7 @@ class GreeProtocolClient:
                 "SwhSlp",
                 "SwingLfRig",
                 "Quiet",
+                "Tur",
                 "SvSt",
                 "Add0.1",
             ],

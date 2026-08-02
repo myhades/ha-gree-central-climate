@@ -40,5 +40,20 @@
       "invalid_host": "Enter a valid IP address",
       "invalid_entity_id": "Enter a valid entity_id"
     }
+  },
+  "entity": {
+    "climate": {
+      "indoor_unit": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "medium_low": "Medium low",
+              "medium_high": "Medium high",
+              "turbo": "Turbo"
+            }
+          }
+        }
+      }
+    }
   }
 }

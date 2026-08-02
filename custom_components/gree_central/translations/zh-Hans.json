@@ -40,5 +40,20 @@
       "invalid_host": "请输入有效的 IP 地址",
       "invalid_entity_id": "请输入有效的实体 ID"
     }
+  },
+  "entity": {
+    "climate": {
+      "indoor_unit": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "medium_low": "中低",
+              "medium_high": "中高",
+              "turbo": "强劲"
+            }
+          }
+        }
+      }
+    }
   }
 }

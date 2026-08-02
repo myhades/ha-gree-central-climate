@@ -11,6 +11,7 @@ DEFAULT_AC_OPTIONS = {
     "SetTem": 26,
     "SwhSlp": 0,
     "Quiet": 0,
+    "Tur": 6,
     "Add0.1": 0,
 }
 
