@@ -1,0 +1,41 @@
+name: Release validation
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Home Assistant (${{ matrix.core }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        core: [minimum, stable]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install Home Assistant and integration dependencies
+        env:
+          CORE: ${{ matrix.core }}
+        run: |
+          core=homeassistant
+          if [[ "$CORE" == minimum ]]; then
+            core+="==$(jq -er .homeassistant hacs.json)"
+          fi
+          mapfile -t requirements < <(jq -r '.requirements[]' custom_components/gree_central/manifest.json)
+          python -m pip install "$core" "${requirements[@]}"
+      - name: Validate metadata and exercise the integration offline
+        run: |
+          python -m compileall -q custom_components .github/scripts
+          python .github/scripts/validate.py
