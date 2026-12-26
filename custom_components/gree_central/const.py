@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from homeassistant.const import Platform
+
 DOMAIN = "gree_central"
-PLATFORMS = ["climate"]
+PLATFORMS = [Platform.CLIMATE]
+MIN_HA_VERSION = "2026.8.0"
 
 DEFAULT_NAME = "Gree Central Climate"
 DEFAULT_MANUFACTURER = "Gree"
@@ -18,6 +21,7 @@ DEFAULT_PORT = 7000
 FAKE_SERVER_PORT = 1812
 
 DEFAULT_SCAN_INTERVAL = timedelta(seconds=30)
+SUBDEVICE_REFRESH_INTERVAL = 300.0
 DISCOVERY_TIMEOUT = 5.0
 BIND_TIMEOUT = 5.0
 SUBDEVICE_TIMEOUT = 10.0

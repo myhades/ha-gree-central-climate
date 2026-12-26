@@ -22,6 +22,7 @@ class GreeFakeServer:
         self._on_message = on_message
         self._ip_address = ip_address
         self._server: asyncio.AbstractServer | None = None
+        self._start_failed = False
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._writers: dict[str, asyncio.StreamWriter] = {}
         self._connection_tasks: set[asyncio.Task[None]] = set()
@@ -38,14 +39,23 @@ class GreeFakeServer:
                 port=FAKE_SERVER_PORT,
             )
         except OSError as err:
-            _LOGGER.warning(
-                "Unable to start fake Gree server on TCP %s: %s",
+            log = _LOGGER.debug if self._start_failed else _LOGGER.warning
+            log(
+                "Unable to start fake Gree server on %s:%s; using UDP fallback: %s",
+                self._ip_address,
                 FAKE_SERVER_PORT,
                 err,
             )
+            self._start_failed = True
             return
 
-        _LOGGER.info("Fake Gree server listening on TCP %s", FAKE_SERVER_PORT)
+        _LOGGER.info(
+            "Fake Gree server %s on %s:%s",
+            "recovered and listening" if self._start_failed else "listening",
+            self._ip_address,
+            FAKE_SERVER_PORT,
+        )
+        self._start_failed = False
         self._heartbeat_task = asyncio.create_task(self._async_heartbeat_loop())
 
     async def async_stop(self) -> None:
@@ -81,11 +91,15 @@ class GreeFakeServer:
         if writer is None or writer.is_closing():
             return False
 
-        writer.write(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
         try:
+            writer.write(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
             await writer.drain()
-        except ConnectionError:
-            self._writers.pop(host, None)
+        except OSError as err:
+            _LOGGER.debug(
+                "Fake-server send to %s failed (%s)", host, type(err).__name__
+            )
+            if self._writers.get(host) is writer:
+                self._writers.pop(host, None)
             return False
         return True
 
@@ -114,10 +128,20 @@ class GreeFakeServer:
                     await self._async_process_message(message, writer, host)
         except asyncio.CancelledError:
             raise
-        except Exception as err:
-            _LOGGER.debug("Fake server connection error from %s: %s", host, err)
+        except OSError as err:
+            _LOGGER.debug(
+                "Fake-server connection to %s failed (%s)", host, type(err).__name__
+            )
+        except Exception:
+            _LOGGER.exception("Unexpected fake-server connection failure for %s", host)
         finally:
-            self._writers.pop(host, None)
+            _LOGGER.debug(
+                "Fake-server connection to %s closed (%s buffered characters discarded)",
+                host,
+                len(buffer),
+            )
+            if self._writers.get(host) is writer:
+                self._writers.pop(host, None)
             writer.close()
             await asyncio.gather(writer.wait_closed(), return_exceptions=True)
             if task is not None:
@@ -132,9 +156,30 @@ class GreeFakeServer:
         try:
             payload = json.loads(message)
         except json.JSONDecodeError as err:
-            _LOGGER.debug("Ignoring malformed fake-server payload: %s (%s)", message, err)
+            _LOGGER.debug(
+                "Invalid fake-server JSON from %s (%s characters, error at %s)",
+                host,
+                len(message),
+                err.pos,
+            )
             return
 
+        if not isinstance(payload, dict):
+            _LOGGER.debug("Ignoring non-object fake-server packet from %s", host)
+            return
+        try:
+            await self._async_handle_payload(payload, writer, host)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as err:
+            _LOGGER.debug(
+                "Ignoring malformed fake-server packet from %s (%s characters, %s)",
+                host,
+                len(message),
+                type(err).__name__,
+            )
+
+    async def _async_handle_payload(
+        self, payload: dict, writer: asyncio.StreamWriter, host: str
+    ) -> None:
         command = payload.get("t")
         if command == "dis":
             await self._async_send_json(
@@ -175,7 +220,9 @@ class GreeFakeServer:
                     "uid": 0,
                     "cid": "",
                     "tcid": "",
-                    "pack": ciperEncrypt({"t": "loginRes", "r": 200, "cid": cid, "uid": 0}),
+                    "pack": ciperEncrypt(
+                        {"t": "loginRes", "r": 200, "cid": cid, "uid": 0}
+                    ),
                 },
             )
             return
@@ -194,7 +241,7 @@ class GreeFakeServer:
 
         if command == "pack":
             if payload.get("tcid") == "app":
-                await self._on_message(message, host)
+                await self._on_message(json.dumps(payload), host)
                 return
 
             pack = payload.get("pack")
@@ -203,7 +250,11 @@ class GreeFakeServer:
             try:
                 inner_message = ciperDecrypt(pack)
             except Exception as err:
-                _LOGGER.debug("Unable to decrypt fake-server packet: %s", err)
+                _LOGGER.debug(
+                    "Unable to decrypt fake-server packet from %s (%s)",
+                    host,
+                    type(err).__name__,
+                )
                 return
             await self._async_process_message(inner_message, writer, host)
 
@@ -217,10 +268,18 @@ class GreeFakeServer:
                         continue
                     try:
                         await self._async_send_json(writer, {"t": "hb"})
-                    except ConnectionError:
-                        self._writers.pop(host, None)
+                    except OSError as err:
+                        _LOGGER.debug(
+                            "Fake-server heartbeat to %s failed (%s)",
+                            host,
+                            type(err).__name__,
+                        )
+                        if self._writers.get(host) is writer:
+                            self._writers.pop(host, None)
         except asyncio.CancelledError:
             return
+        except Exception:
+            _LOGGER.exception("Fake-server heartbeat task stopped unexpectedly")
 
     async def _async_send_json(
         self, writer: asyncio.StreamWriter, payload: dict

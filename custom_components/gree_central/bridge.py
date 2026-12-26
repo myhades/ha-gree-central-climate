@@ -19,6 +19,7 @@ from .const import (
     REQUEST_SPACING,
     STATUS_FAILURE_THRESHOLD,
     STATUS_TIMEOUT,
+    SUBDEVICE_REFRESH_INTERVAL,
     SUBDEVICE_TIMEOUT,
     default_controller_name,
     default_indoor_name,
@@ -68,10 +69,14 @@ class GreeProtocolClient:
 
         self._controller: GreeControllerInfo | None = None
         self._subdevices: dict[str, GreeSubDeviceInfo] = {}
+        self._pending_subdevices: dict[str, GreeSubDeviceInfo] | None = None
+        self._subdevice_tasks: set[asyncio.Task[None]] = set()
+        self._last_subdevice_refresh = 0.0
         self._states: dict[str, GreeSubDeviceState] = {}
 
         self._udp_socket: socket.socket | None = None
         self._udp_task: asyncio.Task[None] | None = None
+        self._command_transport: str | None = None
         self._fake_server = (
             GreeFakeServer(self._async_process_wire_message, self._fake_server_ip)
             if self._fake_server_ip
@@ -83,13 +88,13 @@ class GreeProtocolClient:
         self._device_locks: dict[str, asyncio.Lock] = {}
         self._bind_future: asyncio.Future[None] | None = None
         self._subdevice_event: asyncio.Event | None = None
-        self._status_waiters: defaultdict[str, list[asyncio.Future[None]]] = defaultdict(
-            list
+        self._status_waiters: defaultdict[str, list[asyncio.Future[None]]] = (
+            defaultdict(list)
         )
         self._status_failures: dict[str, int] = {}
-        self._response_waiters: defaultdict[
-            str, list[asyncio.Future[None]]
-        ] = defaultdict(list)
+        self._response_waiters: defaultdict[str, list[asyncio.Future[None]]] = (
+            defaultdict(list)
+        )
 
         self._scan_collecting = False
         self._scan_target: str | None = None
@@ -171,6 +176,12 @@ class GreeProtocolClient:
 
     async def async_shutdown(self) -> None:
         """Release sockets and background tasks."""
+        for task in self._subdevice_tasks:
+            task.cancel()
+        if self._subdevice_tasks:
+            await asyncio.gather(*self._subdevice_tasks, return_exceptions=True)
+        self._subdevice_tasks.clear()
+
         udp_task = self._udp_task
         self._udp_task = None
         if udp_task is not None:
@@ -188,28 +199,55 @@ class GreeProtocolClient:
     async def async_connect(self) -> GreeDataSnapshot:
         """Discover, bind and load sub-devices."""
         async with self._connect_lock:
+            _LOGGER.debug("Connecting to Gree controller at %s", self._configured_host)
             await self.async_setup()
             await self._async_discover_controller()
+            _LOGGER.debug("Controller at %s discovered; binding session", self._host)
             await self._async_bind_controller()
+            _LOGGER.debug("Controller at %s bound; loading indoor units", self._host)
             await self._async_load_subdevices()
             await self._async_refresh_all_once()
+            _LOGGER.debug(
+                "Connected to controller at %s with %s indoor units",
+                self._host,
+                len(self._subdevices),
+            )
             return self.snapshot
 
     async def async_reconnect(self) -> GreeDataSnapshot:
         """Recreate the protocol session from scratch."""
+        _LOGGER.debug("Reconnecting to controller at %s", self._host)
         self._key = CIPER_KEY
         self._bind_future = None
         self._subdevice_event = None
-        return await self.async_connect()
+        snapshot = await self.async_connect()
+        _LOGGER.debug("Reconnected to controller at %s", self._host)
+        return snapshot
 
     async def async_refresh_all(self) -> GreeDataSnapshot:
         """Refresh status for all known indoor units."""
         if self._controller is None or not self._subdevices:
             return await self.async_connect()
 
+        if (
+            asyncio.get_running_loop().time() - self._last_subdevice_refresh
+            >= SUBDEVICE_REFRESH_INTERVAL
+        ):
+            async with self._connect_lock:
+                try:
+                    await self._async_discover_controller()
+                    await self._async_load_subdevices()
+                except CannotConnect as err:
+                    _LOGGER.debug(
+                        "Unable to refresh indoor-unit list at %s: %s", self._host, err
+                    )
+                finally:
+                    self._last_subdevice_refresh = asyncio.get_running_loop().time()
+
         try:
             await self._async_refresh_all_once()
-        except CannotConnect:
+        except CannotConnect as err:
+            _LOGGER.debug("Status refresh at %s failed: %s", self._host, err)
             await self.async_reconnect()
         return self.snapshot
 
@@ -222,6 +260,13 @@ class GreeProtocolClient:
 
         device_lock = self._device_locks.setdefault(subdevice_mac, asyncio.Lock())
         async with device_lock:
+            options = {key: int(value) for key, value in options.items()}
+            _LOGGER.debug(
+                "Sending command to indoor unit %s at %s: %s",
+                subdevice_mac,
+                self._host,
+                options,
+            )
             response_waiter = self._create_waiter(self._response_waiters, subdevice_mac)
             try:
                 await self._async_send_packed_message(
@@ -235,13 +280,34 @@ class GreeProtocolClient:
                 try:
                     await asyncio.wait_for(response_waiter, COMMAND_TIMEOUT)
                 except TimeoutError as err:
-                    raise CannotConnect("Timed out waiting for command response") from err
+                    raise CannotConnect(
+                        f"Timed out waiting for command response from {subdevice_mac}"
+                    ) from err
+                _LOGGER.debug("Command acknowledged by indoor unit %s", subdevice_mac)
+            except (GreeBridgeError, OSError) as err:
+                _LOGGER.debug(
+                    "Command to indoor unit %s failed: %s", subdevice_mac, err
+                )
+                raise
             finally:
                 self._discard_waiter(
                     self._response_waiters, subdevice_mac, response_waiter
                 )
 
-            await self.async_refresh_subdevice(subdevice_mac)
+            try:
+                await self.async_refresh_subdevice(subdevice_mac)
+            except (GreeBridgeError, OSError) as err:
+                _LOGGER.debug(
+                    "Command acknowledged but status refresh failed for %s: %s",
+                    subdevice_mac,
+                    err,
+                )
+                raise
+            _LOGGER.debug(
+                "Post-command status for indoor unit %s: %s",
+                subdevice_mac,
+                {key: self._states[subdevice_mac].options.get(key) for key in options},
+            )
             return self.snapshot
 
     async def async_refresh_subdevice(self, subdevice_mac: str) -> None:
@@ -255,13 +321,18 @@ class GreeProtocolClient:
                 await asyncio.wait_for(status_waiter, STATUS_TIMEOUT)
             except TimeoutError as err:
                 self._record_status_timeout(subdevice_mac)
-                raise CannotConnect("Timed out waiting for status") from err
+                raise CannotConnect(
+                    f"Timed out waiting for status from {subdevice_mac}"
+                ) from err
         finally:
             self._discard_waiter(self._status_waiters, subdevice_mac, status_waiter)
 
     async def _async_open_udp_socket(self) -> None:
         if self._udp_socket is not None:
-            return
+            if self._udp_task is not None and not self._udp_task.done():
+                return
+            self._udp_socket.close()
+            self._udp_socket = None
 
         udp_socket: socket.socket | None = None
         try:
@@ -275,27 +346,41 @@ class GreeProtocolClient:
 
         self._udp_socket = udp_socket
         self._udp_task = asyncio.create_task(self._async_udp_reader())
+        _LOGGER.debug("UDP receiver opened for controller at %s", self._host)
 
     async def _async_udp_reader(self) -> None:
         assert self._udp_socket is not None
+        udp_socket = self._udp_socket
         loop = asyncio.get_running_loop()
 
         try:
             while True:
-                data, address = await loop.sock_recvfrom(self._udp_socket, 65535)
+                data, address = await loop.sock_recvfrom(udp_socket, 65535)
                 host = address[0]
                 await self._async_process_wire_message(
                     data.decode("utf-8", errors="ignore"), host
                 )
         except asyncio.CancelledError:
             return
-        except Exception as err:
-            _LOGGER.debug("UDP reader stopped: %s", err)
+        except Exception:
+            _LOGGER.exception(
+                "UDP receiver for controller at %s stopped unexpectedly; "
+                "it will reopen on the next request",
+                self._host,
+            )
+        finally:
+            udp_socket.close()
+            if self._udp_socket is udp_socket:
+                self._udp_socket = None
 
     async def _async_process_wire_message(self, payload: str, host: str) -> None:
         messages, remainder = extract_json_messages(payload)
         if remainder:
-            _LOGGER.debug("Discarding incomplete payload fragment: %s", remainder)
+            _LOGGER.debug(
+                "Discarding incomplete or invalid packet from %s (%s characters)",
+                host,
+                len(remainder),
+            )
         for message in messages:
             await self._async_process_message(message, host)
 
@@ -303,9 +388,29 @@ class GreeProtocolClient:
         try:
             payload = json.loads(message)
         except json.JSONDecodeError as err:
-            _LOGGER.debug("Unable to parse payload %s: %s", message, err)
+            _LOGGER.debug(
+                "Invalid JSON from %s (%s characters, error at %s)",
+                host,
+                len(message),
+                err.pos,
+            )
             return
 
+        if not isinstance(payload, dict):
+            _LOGGER.debug("Ignoring non-object packet from %s", host)
+            return
+        try:
+            await self._async_handle_payload(payload, host)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as err:
+            # Exception text can contain values from the decrypted packet.
+            _LOGGER.debug(
+                "Ignoring malformed packet from %s (%s characters, %s)",
+                host,
+                len(message),
+                type(err).__name__,
+            )
+
+    async def _async_handle_payload(self, payload: dict[str, Any], host: str) -> None:
         command = payload.get("t")
         changed = False
 
@@ -324,13 +429,20 @@ class GreeProtocolClient:
                 await self._async_process_message(inner_message, host)
                 return
 
-            _LOGGER.debug("Unable to decrypt packet from %s: %s", host, decrypt_error)
+            _LOGGER.debug(
+                "Unable to decrypt packet from %s (%s)",
+                host,
+                type(decrypt_error).__name__,
+            )
             return
 
         if command == "dev":
             changed = self._handle_dev_message(payload, host)
         elif command == "bindOk":
-            self._key = payload["key"]
+            key = payload["key"]
+            if not isinstance(key, str) or len(key.encode("utf-8")) not in (16, 24, 32):
+                raise ValueError("Invalid session key")
+            self._key = key
             if self._bind_future is not None and not self._bind_future.done():
                 self._bind_future.set_result(None)
             changed = True
@@ -413,13 +525,18 @@ class GreeProtocolClient:
         if self._controller is None:
             return False
 
+        devices = (
+            self._pending_subdevices
+            if self._pending_subdevices is not None
+            else self._subdevices
+        )
         changed = False
         for item in payload.get("list", []):
             mac = str(item.get("mac", "")).lower()
             if not mac:
                 continue
 
-            existing = self._subdevices.get(mac)
+            existing = devices.get(mac)
             manufacturer = item.get("brand") or self._controller.manufacturer
             info = GreeSubDeviceInfo(
                 mac=mac,
@@ -432,18 +549,25 @@ class GreeProtocolClient:
                 raw=dict(item),
             )
             if existing != info:
-                self._subdevices[mac] = info
+                devices[mac] = info
                 changed = True
             self._states.setdefault(mac, GreeSubDeviceState())
 
         if self._subdevice_event is not None:
             index = coerce_int(payload.get("i", 0))
-            if len(self._subdevices) < self._controller.sub_count and index < self._controller.sub_count:
-                self.hass.async_create_task(self._async_request_subdevices(index + 1))
+            if (
+                len(devices) < self._controller.sub_count
+                and index < self._controller.sub_count
+            ):
+                task = self.hass.async_create_task(
+                    self._async_request_subdevices(index + 1)
+                )
+                self._subdevice_tasks.add(task)
+                task.add_done_callback(self._subdevice_tasks.discard)
             else:
                 self._subdevice_event.set()
 
-        return changed
+        return changed and self._pending_subdevices is None
 
     def _handle_status_message(self, payload: dict[str, Any]) -> bool:
         return self._handle_option_state_message(payload, "cols", "dat")
@@ -458,15 +582,26 @@ class GreeProtocolClient:
         if not mac:
             return False
 
+        option_names = payload.get(option_key)
+        values = payload.get(value_key)
+        if (
+            not isinstance(option_names, list)
+            or not isinstance(values, list)
+            or len(option_names) != len(values)
+            or not all(isinstance(key, str) for key in option_names)
+        ):
+            raise ValueError("Invalid state fields")
+        # Validate the whole update before changing availability or clearing failures.
+        options = {key: coerce_int(value) for key, value in zip(option_names, values)}
         state = self._states.setdefault(mac, GreeSubDeviceState())
+        failures = self._status_failures.get(mac, 0)
+        if not state.available and failures >= STATUS_FAILURE_THRESHOLD:
+            _LOGGER.info("Indoor unit %s at %s is available again", mac, self._host)
         self._status_failures[mac] = 0
         changed = not state.available
         state.available = True
 
-        for key, value in zip(
-            payload.get(option_key, []), payload.get(value_key, []), strict=False
-        ):
-            coerced = coerce_int(value)
+        for key, coerced in options.items():
             if state.options.get(key) != coerced:
                 state.options[key] = coerced
                 changed = True
@@ -525,25 +660,40 @@ class GreeProtocolClient:
         if self._controller is None:
             raise CannotConnect("Controller metadata is unavailable")
 
-        self._subdevices = {}
+        pending: dict[str, GreeSubDeviceInfo] = {}
+        self._pending_subdevices = pending
         self._subdevice_event = asyncio.Event()
-        await self._async_request_subdevices(0)
         try:
+            await self._async_request_subdevices(0)
             await asyncio.wait_for(self._subdevice_event.wait(), SUBDEVICE_TIMEOUT)
+            if not pending or len(pending) < self._controller.sub_count:
+                raise CannotConnect(
+                    "Controller reported an incomplete indoor-unit list"
+                )
         except TimeoutError as err:
             raise CannotConnect("Timed out waiting for sub-device list") from err
         finally:
             self._subdevice_event = None
+            self._pending_subdevices = None
 
-        if not self._subdevices:
-            raise CannotConnect("Controller did not report any indoor units")
-
+        added = pending.keys() - self._subdevices.keys()
+        removed = self._subdevices.keys() - pending.keys()
+        if added or removed:
+            _LOGGER.debug(
+                "Indoor-unit list at %s changed: added=%s, removed=%s",
+                self._host,
+                sorted(added),
+                sorted(removed),
+            )
+        self._subdevices = pending
+        self._last_subdevice_refresh = asyncio.get_running_loop().time()
         self._states = {
             mac: self._states.get(mac, GreeSubDeviceState()) for mac in self._subdevices
         }
         self._status_failures = {
             mac: self._status_failures.get(mac, 0) for mac in self._subdevices
         }
+        self._notify_listeners()
 
     async def _async_request_subdevices(self, index: int) -> None:
         if self._controller is None:
@@ -630,16 +780,27 @@ class GreeProtocolClient:
             and self._host is not None
             and await self._fake_server.async_send_to_device(self._host, payload)
         ):
+            self._log_command_transport("TCP")
             return
 
         if self._host is None:
             raise CannotConnect("Controller host is unavailable")
 
         await self._async_send_udp(payload, self._host)
+        self._log_command_transport("UDP")
+
+    def _log_command_transport(self, transport: str) -> None:
+        if transport != self._command_transport:
+            _LOGGER.debug(
+                "Controller at %s command transport: %s -> %s",
+                self._host,
+                self._command_transport or "unset",
+                transport,
+            )
+            self._command_transport = transport
 
     async def _async_send_udp(self, payload: dict[str, Any], host: str) -> None:
-        if self._udp_socket is None:
-            await self._async_open_udp_socket()
+        await self._async_open_udp_socket()
         assert self._udp_socket is not None
         try:
             await asyncio.get_running_loop().sock_sendto(
@@ -653,6 +814,22 @@ class GreeProtocolClient:
     def _record_status_timeout(self, subdevice_mac: str) -> None:
         failures = self._status_failures.get(subdevice_mac, 0) + 1
         self._status_failures[subdevice_mac] = failures
+        if failures <= STATUS_FAILURE_THRESHOLD:
+            _LOGGER.debug(
+                "Status timeout for indoor unit %s at %s: %s/%s (timeout %ss)",
+                subdevice_mac,
+                self._host,
+                failures,
+                STATUS_FAILURE_THRESHOLD,
+                STATUS_TIMEOUT,
+            )
+        if failures == STATUS_FAILURE_THRESHOLD:
+            _LOGGER.warning(
+                "Indoor unit %s at %s is unavailable after %s consecutive status timeouts",
+                subdevice_mac,
+                self._host,
+                failures,
+            )
         if failures >= STATUS_FAILURE_THRESHOLD:
             self._mark_unavailable(subdevice_mac)
 
