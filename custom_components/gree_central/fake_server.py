@@ -167,6 +167,9 @@ class GreeFakeServer:
         if not isinstance(payload, dict):
             _LOGGER.debug("Ignoring non-object fake-server packet from %s", host)
             return
+        if payload.get("t") == "pack" and payload.get("tcid") == "app":
+            await self._on_message(message, host)
+            return
         try:
             await self._async_handle_payload(payload, writer, host)
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as err:
@@ -240,10 +243,6 @@ class GreeFakeServer:
             return
 
         if command == "pack":
-            if payload.get("tcid") == "app":
-                await self._on_message(json.dumps(payload), host)
-                return
-
             pack = payload.get("pack")
             if not isinstance(pack, str):
                 return

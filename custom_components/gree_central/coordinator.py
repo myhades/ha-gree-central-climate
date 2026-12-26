@@ -54,6 +54,7 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         self._device_registry_signature: tuple[Any, ...] | None = None
         self.controller_device_id: str | None = None
         self._ready = False
+        self._refreshing = False
 
     @property
     def temp_sensor_map(self) -> dict[str, str]:
@@ -87,12 +88,15 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         self.async_set_updated_data(snapshot)
 
     async def _async_update_data(self) -> GreeDataSnapshot:
+        self._refreshing = True
         try:
             snapshot = await self.client.async_refresh_all()
         except (CannotConnect, ConnectionError, TimeoutError) as err:
             raise UpdateFailedUnreachable(str(err)) from err
         except (GreeBridgeError, OSError) as err:
             raise UpdateFailed(str(err)) from err
+        finally:
+            self._refreshing = False
 
         self._maybe_sync_device_registry(snapshot)
         self._ready = True
@@ -158,7 +162,8 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
 
     @callback
     def _handle_client_push(self) -> None:
-        if not self._ready:
+        # Discovery during reconnect must not mark an incomplete refresh successful.
+        if not self._ready or self._refreshing:
             return
         snapshot = self.client.snapshot
         self._maybe_sync_device_registry(snapshot)
