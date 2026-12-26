@@ -19,7 +19,7 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to the Gree controller",
-      "invalid_host": "Enter a valid IP address",
+      "invalid_host": "Enter a valid IPv4 address",
       "unknown": "Unexpected error"
     },
     "abort": {
@@ -46,7 +46,7 @@
       }
     },
     "error": {
-      "invalid_host": "Enter a valid IP address",
+      "invalid_host": "Enter a valid IPv4 address",
       "invalid_entity_id": "Enter a valid entity_id"
     }
   },

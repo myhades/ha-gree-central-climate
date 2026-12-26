@@ -4,7 +4,6 @@ import ipaddress
 import json
 from typing import Any
 
-
 _JSON_DECODER = json.JSONDecoder()
 
 
@@ -17,9 +16,9 @@ def clean_host(host: str | None) -> str | None:
 
 
 def is_valid_ip_address(host: str) -> bool:
-    """Return whether the supplied host is a valid IPv4/IPv6 address."""
+    """Only IPv4 addresses can be used by the controller's AF_INET transport."""
     try:
-        ipaddress.ip_address(host)
+        ipaddress.IPv4Address(host)
     except ValueError:
         return False
     return True

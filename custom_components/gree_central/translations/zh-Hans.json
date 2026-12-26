@@ -19,7 +19,7 @@
     },
     "error": {
       "cannot_connect": "无法连接到格力控制器",
-      "invalid_host": "请输入有效的 IP 地址",
+      "invalid_host": "请输入有效的 IPv4 地址",
       "unknown": "发生未知错误"
     },
     "abort": {
@@ -46,7 +46,7 @@
       }
     },
     "error": {
-      "invalid_host": "请输入有效的 IP 地址",
+      "invalid_host": "请输入有效的 IPv4 地址",
       "invalid_entity_id": "请输入有效的实体 ID"
     }
   },
