@@ -420,7 +420,7 @@ class GreeProtocolClient:
             for key in dict.fromkeys((self._key, CIPER_KEY)):
                 try:
                     inner_message = ciperDecrypt(pack, key)
-                except Exception as err:
+                except ValueError as err:
                     decrypt_error = err
                     continue
                 await self._async_process_message(inner_message, host)

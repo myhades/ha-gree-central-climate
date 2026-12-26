@@ -38,10 +38,10 @@ try:
         "gree_probe_utils", "custom_components/gree_central/utils.py"
     )
 except ModuleNotFoundError as err:
-    if err.name == "Crypto":
+    if err.name == "cryptography":
         raise SystemExit(
-            "Missing dependency: install pycryptodome with "
-            "'python -m pip install pycryptodome'."
+            "Missing dependency: install cryptography with "
+            "'python -m pip install cryptography'."
         ) from err
     raise
 

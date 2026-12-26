@@ -45,6 +45,10 @@ def check_metadata() -> None:
     assert manifest["domain"] == DOMAIN and manifest["name"] == hacs["name"]
     assert hacs["homeassistant"] == MIN_HA_VERSION
     assert manifest["config_flow"]
+    # HA's other integrations share the preinstalled Crypto namespace.
+    assert not any(
+        req.lower().startswith("pycryptodome") for req in manifest["requirements"]
+    )
     schema = placeholders(read_json(COMPONENT / "strings.json"))
     translations = COMPONENT / "translations"
     assert (translations / "en.json").is_file()
@@ -109,7 +113,8 @@ async def check_protocol(config_dir: str) -> None:
 
     async def discover(message: dict, address: str) -> None:
         assert message == {"t": "scan"} and address == host
-        await receive({"t": "dev", "mac": controller, "subCnt": 1})
+        device = {"t": "dev", "mac": controller, "subCnt": 1}
+        await receive({"t": "pack", "pack": ciperEncrypt(device)})
 
     client.async_setup = AsyncMock()
     client._async_send_udp = discover
