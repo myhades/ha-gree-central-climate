@@ -5,44 +5,38 @@
 [![Maintainer](https://img.shields.io/badge/maintainer-%40myhades-green)](https://github.com/myhades)
 [![Release](https://img.shields.io/github/v/release/myhades/ha-gree-central-climate)](https://github.com/myhades/ha-gree-central-climate/releases)
 
-Custom Home Assistant integration for Gree central climate systems.
+A Home Assistant integration for controlling Gree central air conditioning systems locally.
 
-This project is based on the original `gree2` project by xcy1231 and has been updated to follow current Home Assistant integration guidelines.
+## Installation
 
+Home Assistant Core must be `2026.12.0` or newer.
 
-## Install
+### Method 1: Through Marketplace
 
-Requires **Home Assistant 2026.12.0 or newer**. HACS enforces this minimum.
-Manual installations also check it when loading the integration.
+This repository is not in the default list yet. To add it, navigate to "Settings" > "Marketplace" > "Add from link" and enter `https://github.com/myhades/ha-gree-central-climate` or use the My button below.
 
-### Method 1: Through HACS
+Then, navigate to "Settings" > "Marketplace" > "Gree Central Climate" and install the integration.
 
-Navigate to `HACS` -> `Integrations` -> `Gree Central Climate`, or use the button below.
-
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=myhades&repository=ha-gree-central-climate&category=integration)
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=myhades&repository=ha-gree-central-climate&category=integration)
 
 ### Method 2: Manually
 
-Copy the folder `/custom_components/gree_central` into your Home Assistant `/config/custom_components` directory.
+Download the repo and copy the folder `/custom_components/gree_central` into your Home Assistant's `/config/custom_components` directory. Then, reboot Home Assistant.
 
+## Configuration
 
-## Setup
+Use the controller's IPv4 address as the host address.
 
-Use the controller's IPv4 address when adding the integration from
-
-`Settings` -> `Devices & services` -> `Add integration` -> `Gree Central Climate`
-
-Or use the button below:
+To add the integration, navigate to "Settings" > "Devices & services" > "Add integration" > "Gree Central Climate" or use the My button below. Then, follow the config flow.
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=gree_central)
 
-
 ## Options
 
-Open `Settings` -> `Devices & services` -> `Gree Central Climate` -> `Configure`.
+Navigate to "Settings" > "Devices & services" > "Gree Central Climate" > "Configure".
 
 To change the controller IP address, open the integration entry's menu and choose
-`Reconfigure`. The new address must belong to the same controller; existing entity
+"Reconfigure". The new address must belong to the same controller; existing entity
 IDs, names, and options are preserved.
 
 The indoor-unit list is refreshed every five minutes. Newly discovered units are
@@ -50,7 +44,7 @@ added automatically without reloading the integration.
 
 ### Fake Server
 
-Fill in `Fake server IP address` with the IP address of your Home Assistant host to enable the local fake server. Leave it blank to disable it. If enabled, you must add a local DNS record which points `dis.gree.com` to that same IP.
+Fill in "Fake server IP address" with the IP address of your Home Assistant host to enable the local fake server. Leave it blank to disable it. If enabled, you must add a local DNS record which points `dis.gree.com` to that same IP.
 
 ### Temperature Reading
 
@@ -62,15 +56,16 @@ an unavailable sensor, falls back to `26 C`.
 The integration uses Celsius internally. Home Assistant converts temperatures for
 users who select Fahrenheit, including temperature control commands.
 
-
 ## Feedback
 
-Use `Download diagnostics` in the integration entry's menu to export cached
+To report an issue, please include details about your controller and indoor units, along with diagnostics and debug logs of this integration.
+
+Use "Download diagnostics" in the integration entry's menu to export cached
 controller metadata and indoor-unit states. Addresses, device names, sensor entity
 IDs, and encryption keys are excluded or redacted. Downloading diagnostics does
 not send requests to the controller.
 
-If you run into problems, enable debug logging:
+You can enable debug logging in the UI (if possible) or add the following to your Home Assistant configuration:
 
 ```yaml
 logger:
@@ -124,7 +119,7 @@ and end with a **Full Changelog** comparison link.
 2. Preview locally with `python .github/scripts/release_notes.py v0.4.0 0.4.1`
    using the previous release tag and the new version without a leading `v`.
    The command reads committed history through `HEAD` and needs the previous tag.
-3. Merge into `main`. In **Actions > Release > Run workflow**, enter the version
+3. Merge into `main`. In "Actions" > "Release" > "Run workflow", enter the version
    and leave `publish` unchecked to review the summary without creating a tag.
 4. Run the workflow again on `main` with `publish` checked. It verifies the
    manifest and runs **Tests** against the minimum and stable HA
@@ -133,3 +128,7 @@ and end with a **Full Changelog** comparison link.
 
 The Tests workflow also runs on pull requests to `main` and can be dispatched
 independently. The checks use simulated controller replies and need no hardware.
+
+## Thanks
+
+Thanks to [xcy1231](https://github.com/xcy1231) for the original [`gree2` project](https://github.com/xcy1231/Ha-GreeCentralClimate).
