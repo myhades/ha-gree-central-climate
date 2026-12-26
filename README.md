@@ -1,4 +1,9 @@
-# Gree Central Climate
+# Home Assistant Gree Central Climate
+
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Marketplace Custom](https://img.shields.io/badge/Marketplace-Custom-yellow.svg)](https://www.home-assistant.io/integrations/marketplace/)
+[![Maintainer](https://img.shields.io/badge/maintainer-%40myhades-green)](https://github.com/myhades)
+[![Release](https://img.shields.io/github/v/release/myhades/ha-gree-central-climate)](https://github.com/myhades/ha-gree-central-climate/releases)
 
 Custom Home Assistant integration for Gree central climate systems.
 
@@ -111,20 +116,20 @@ The Release workflow reads non-merge commits since the latest published stable
 release, oldest first. It keeps the original subjects under **New** (`feat`),
 **Fixes** (`fix`) and **Maintenance** (all other types, including `build`, `ci`,
 `chore`, `docs` and `test`). It skips empty sections and the target version bump.
-The notes start with the minimum HA version when first declared or increased,
+The notes start with the minimum HA version when increased,
 and end with a **Full Changelog** comparison link.
 
 1. Change `custom_components/gree_central/manifest.json` in a separate commit named
-   `build: bump integration version to 0.4.0`, substituting the desired version.
-2. Preview locally with `python .github/scripts/release_notes.py v0.3.1 0.4.0`
+   `build: bump integration version to 0.4.1`, substituting the desired version.
+2. Preview locally with `python .github/scripts/release_notes.py v0.4.0 0.4.1`
    using the previous release tag and the new version without a leading `v`.
    The command reads committed history through `HEAD` and needs the previous tag.
-3. Merge into `master`. In **Actions > Release > Run workflow**, enter the version
+3. Merge into `main`. In **Actions > Release > Run workflow**, enter the version
    and leave `publish` unchecked to review the summary without creating a tag.
-4. Run the workflow again on `master` with `publish` checked. It verifies the
-   manifest and runs **Release validation** against the minimum and stable HA
+4. Run the workflow again on `main` with `publish` checked. It verifies the
+   manifest and runs **Tests** against the minimum and stable HA
    versions. It creates the tag and GitHub Release at the validated commit only
    if the branch has not advanced and the tag is still unused.
 
-Release validation also runs on pull requests to `master` and can be dispatched
+The Tests workflow also runs on pull requests to `main` and can be dispatched
 independently. The checks use simulated controller replies and need no hardware.
