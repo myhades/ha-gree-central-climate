@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-import logging
+import asyncio
 
-from homeassistant.config_entries import ConfigEntry
+from awesomeversion import AwesomeVersion
+from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError
 
-from .bridge import GreeBridgeError
-from .const import DOMAIN, PLATFORMS
-from .coordinator import GreeCoordinator
-
-_LOGGER = logging.getLogger(__name__)
+from .const import DOMAIN, MIN_HA_VERSION, PLATFORMS
+from .coordinator import GreeConfigEntry, GreeCoordinator
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -18,34 +16,30 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: GreeConfigEntry) -> bool:
     """Set up Gree from a config entry."""
-    coordinator = GreeCoordinator(hass, entry)
+    if AwesomeVersion(HA_VERSION) < AwesomeVersion(MIN_HA_VERSION):
+        raise ConfigEntryError(
+            translation_domain=DOMAIN,
+            translation_key="unsupported_ha_version",
+            translation_placeholders={"version": MIN_HA_VERSION},
+        )
 
+    coordinator = GreeCoordinator(hass, entry)
+    entry.runtime_data = coordinator
     try:
-        await coordinator.async_initialize()
-    except (GreeBridgeError, OSError) as err:
-        await coordinator.async_shutdown()
-        raise ConfigEntryNotReady(str(err)) from err
-    except Exception:
+        await coordinator.async_config_entry_first_refresh()
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except (Exception, asyncio.CancelledError):
         await coordinator.async_shutdown()
         raise
 
-    entry.runtime_data = coordinator
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: GreeConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        coordinator: GreeCoordinator = entry.runtime_data
-        await coordinator.async_shutdown()
+        await entry.runtime_data.async_shutdown()
     return unload_ok
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload the entry when options change."""
-    await hass.config_entries.async_reload(entry.entry_id)

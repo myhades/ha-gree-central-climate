@@ -7,12 +7,17 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
-    OptionsFlowWithConfigEntry,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_HOST
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.selector import (
+    EntityFilterSelectorConfig,
+    EntitySelector,
+    EntitySelectorConfig,
+)
 
 from .bridge import CannotConnect, async_validate_connection
 from .const import (
@@ -22,6 +27,7 @@ from .const import (
     DOMAIN,
     controller_entry_title,
     default_indoor_name,
+    indoor_identifier,
 )
 from .utils import clean_host, is_valid_ip_address
 
@@ -37,9 +43,20 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> GreeOptionsFlow:
         """Return the options flow handler."""
-        return GreeOptionsFlow(config_entry)
+        return GreeOptionsFlow()
 
-    async def async_step_user(self, user_input: dict | None = None) -> FlowResult:
+    async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
+        return await self._async_configure_controller(user_input, reconfigure=False)
+
+    async def async_step_reconfigure(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Change the address while keeping the controller identity."""
+        return await self._async_configure_controller(user_input, reconfigure=True)
+
+    async def _async_configure_controller(
+        self, user_input: dict | None, *, reconfigure: bool
+    ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -49,10 +66,12 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 try:
                     snapshot = await async_validate_connection(self.hass, host)
-                except CannotConnect:
+                except (CannotConnect, OSError):
                     errors["base"] = "cannot_connect"
                 except Exception:  # pragma: no cover - defensive fallback
-                    _LOGGER.exception("Unexpected error while validating Gree connection")
+                    _LOGGER.exception(
+                        "Unexpected error while validating Gree connection"
+                    )
                     errors["base"] = "unknown"
                 else:
                     controller = snapshot.controller
@@ -60,6 +79,15 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
                         errors["base"] = "cannot_connect"
                     else:
                         await self.async_set_unique_id(controller.mac.lower())
+                        if reconfigure:
+                            self._abort_if_unique_id_mismatch()
+                            return self.async_update_reload_and_abort(
+                                self._get_reconfigure_entry(),
+                                data_updates={
+                                    CONF_HOST: controller.host,
+                                    CONF_CONTROLLER_MAC: controller.mac.lower(),
+                                },
+                            )
                         self._abort_if_unique_id_configured(
                             updates={
                                 CONF_HOST: controller.host,
@@ -75,12 +103,14 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
                             },
                         )
 
-        suggested_host = ""
+        suggested_host = (
+            self._get_reconfigure_entry().data[CONF_HOST] if reconfigure else ""
+        )
         if user_input is not None:
             suggested_host = user_input.get(CONF_HOST, "")
 
         return self.async_show_form(
-            step_id="user",
+            step_id="reconfigure" if reconfigure else "user",
             data_schema=vol.Schema(
                 {
                     vol.Required(
@@ -93,17 +123,16 @@ class GreeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class GreeOptionsFlow(OptionsFlowWithConfigEntry):
+class GreeOptionsFlow(OptionsFlowWithReload):
     """Options flow for Gree Central Climate."""
 
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        super().__init__(config_entry)
-        self._pending_fake_server = config_entry.options.get(CONF_FAKE_SERVER, "")
-        self._pending_sensor_map = dict(config_entry.options.get(CONF_TEMP_SENSORS, {}))
+    def __init__(self) -> None:
+        self._pending_fake_server = ""
+        self._pending_sensor_map: dict[str, str] = {}
         self._subdevice_macs: list[str] = []
         self._sensor_index = 0
 
-    async def async_step_init(self, user_input: dict | None = None) -> FlowResult:
+    async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -129,7 +158,7 @@ class GreeOptionsFlow(OptionsFlowWithConfigEntry):
 
     async def async_step_temp_sensor(
         self, user_input: dict | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         current_mac = self._subdevice_macs[self._sensor_index]
 
@@ -139,7 +168,9 @@ class GreeOptionsFlow(OptionsFlowWithConfigEntry):
                 self._pending_sensor_map.pop(current_mac, None)
             else:
                 try:
-                    self._pending_sensor_map[current_mac] = cv.entity_id(sensor_entity_id)
+                    self._pending_sensor_map[current_mac] = cv.entity_id(
+                        sensor_entity_id
+                    )
                 except vol.Invalid:
                     errors["temp_sensor"] = "invalid_entity_id"
 
@@ -160,11 +191,17 @@ class GreeOptionsFlow(OptionsFlowWithConfigEntry):
                     vol.Optional(
                         "temp_sensor",
                         description={"suggested_value": suggested_value},
-                    ): str,
+                    ): EntitySelector(
+                        EntitySelectorConfig(
+                            filter=EntityFilterSelectorConfig(
+                                domain="sensor", device_class="temperature"
+                            )
+                        )
+                    ),
                 }
             ),
             description_placeholders={
-                "device_name": default_indoor_name(current_mac),
+                "device_name": self._device_name(current_mac),
                 "device_mac": current_mac.upper(),
                 "current_index": str(self._sensor_index + 1),
                 "total_devices": str(len(self._subdevice_macs)),
@@ -197,7 +234,7 @@ class GreeOptionsFlow(OptionsFlowWithConfigEntry):
         for device in dr.async_entries_for_config_entry(
             device_registry, self.config_entry.entry_id
         ):
-            if device.via_device is None:
+            if device.via_device_id is None:
                 continue
 
             mac = (device.serial_number or "").lower()
@@ -212,10 +249,20 @@ class GreeOptionsFlow(OptionsFlowWithConfigEntry):
         sensor_map = self.config_entry.options.get(CONF_TEMP_SENSORS, {})
         return sorted(sensor_map)
 
-    def _create_options_entry(self) -> FlowResult:
+    def _device_name(self, mac: str) -> str:
+        controller_mac = self.config_entry.data[CONF_CONTROLLER_MAC]
+        device = dr.async_get(self.hass).async_get_device_by_identifier(
+            indoor_identifier(controller_mac, mac), self.config_entry.entry_id
+        )
+        if device is not None:
+            return device.name_by_user or device.name or default_indoor_name(mac)
+        return default_indoor_name(mac)
+
+    def _create_options_entry(self) -> ConfigFlowResult:
         return self.async_create_entry(
             title="",
             data={
+                **self.config_entry.options,
                 CONF_FAKE_SERVER: self._pending_fake_server,
                 CONF_TEMP_SENSORS: self._pending_sensor_map,
             },

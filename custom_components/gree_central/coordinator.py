@@ -6,6 +6,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -23,20 +24,22 @@ from .models import GreeDataSnapshot
 
 _LOGGER = logging.getLogger(__name__)
 
+type GreeConfigEntry = ConfigEntry[GreeCoordinator]
+
 
 class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
     """Wrap the low-level protocol client in a HA-friendly coordinator."""
 
-    config_entry: ConfigEntry
+    config_entry: GreeConfigEntry
 
-    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    def __init__(self, hass: HomeAssistant, config_entry: GreeConfigEntry) -> None:
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=config_entry,
             name=f"gree_central_{config_entry.entry_id}",
             update_interval=DEFAULT_SCAN_INTERVAL,
         )
-        self.config_entry = config_entry
         self.client = GreeProtocolClient(
             hass,
             config_entry.data.get(CONF_HOST),
@@ -45,20 +48,25 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         )
         self._remove_listener = self.client.async_add_listener(self._handle_client_push)
         self._device_registry_signature: tuple[Any, ...] | None = None
+        self.controller_device_id: str | None = None
+        self._ready = False
 
     @property
     def temp_sensor_map(self) -> dict[str, str]:
         """Return the configured indoor-unit temperature sensor mappings."""
         return dict(self.config_entry.options.get(CONF_TEMP_SENSORS, {}))
 
-    async def async_initialize(self) -> None:
-        """Connect once before entities are created."""
-        snapshot = await self.client.async_connect()
-        self.async_set_updated_data(snapshot)
-        self._maybe_sync_device_registry(snapshot)
+    async def _async_setup(self) -> None:
+        """Open the transport before the coordinator's first refresh."""
+        try:
+            await self.client.async_setup()
+        except (GreeBridgeError, OSError) as err:
+            raise UpdateFailed(str(err)) from err
 
     async def async_shutdown(self) -> None:
         """Stop background resources."""
+        self._ready = False
+        await super().async_shutdown()
         self._remove_listener()
         await self.client.async_shutdown()
 
@@ -68,19 +76,20 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         """Send a command and immediately push the updated snapshot."""
         try:
             snapshot = await self.client.async_send_command(subdevice_mac, options)
-        except GreeBridgeError as err:
-            raise UpdateFailed(str(err)) from err
+        except (GreeBridgeError, OSError) as err:
+            raise HomeAssistantError(str(err)) from err
 
-        self.async_set_updated_data(snapshot)
         self._maybe_sync_device_registry(snapshot)
+        self.async_set_updated_data(snapshot)
 
     async def _async_update_data(self) -> GreeDataSnapshot:
         try:
             snapshot = await self.client.async_refresh_all()
-        except GreeBridgeError as err:
+        except (GreeBridgeError, OSError) as err:
             raise UpdateFailed(str(err)) from err
 
         self._maybe_sync_device_registry(snapshot)
+        self._ready = True
         return snapshot
 
     @callback
@@ -97,12 +106,12 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         controller = data_snapshot.controller
         device_registry = dr.async_get(self.hass)
         controller_id = controller_identifier(controller.mac)
-        controller_device = device_registry.async_get_device(identifiers={controller_id})
+        controller_device = device_registry.async_get_device_by_identifier(
+            controller_id, self.config_entry.entry_id
+        )
         controller_kwargs = {
             "config_entry_id": self.config_entry.entry_id,
-            "connections": {
-                (dr.CONNECTION_NETWORK_MAC, dr.format_mac(controller.mac))
-            },
+            "connections": {(dr.CONNECTION_NETWORK_MAC, dr.format_mac(controller.mac))},
             "identifiers": {controller_id},
             "manufacturer": controller.manufacturer or DEFAULT_MANUFACTURER,
             "model": controller.model or controller.model_id,
@@ -113,12 +122,15 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         if controller_device is None:
             controller_kwargs["name"] = controller.name
 
-        device_registry.async_get_or_create(**controller_kwargs)
+        controller_device = device_registry.async_get_or_create(**controller_kwargs)
+        self.controller_device_id = controller_device.id
 
         for device_snapshot in data_snapshot.devices.values():
             device = device_snapshot.info
             indoor_id = indoor_identifier(controller.mac, device.mac)
-            indoor_device = device_registry.async_get_device(identifiers={indoor_id})
+            indoor_device = device_registry.async_get_device_by_identifier(
+                indoor_id, self.config_entry.entry_id
+            )
             indoor_kwargs = {
                 "config_entry_id": self.config_entry.entry_id,
                 "identifiers": {indoor_id},
@@ -129,28 +141,28 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
                 "serial_number": device.mac,
                 "sw_version": device.firmware or controller.firmware,
                 "hw_version": device.catalog,
-                "via_device": controller_id,
+                "via_device_id": controller_device.id,
             }
             if indoor_device is None:
                 indoor_kwargs["name"] = device.name
 
-            device_registry.async_get_or_create(
-                **indoor_kwargs
-            )
+            device_registry.async_get_or_create(**indoor_kwargs)
 
     @callback
     def _handle_client_push(self) -> None:
+        if not self._ready:
+            return
         snapshot = self.client.snapshot
-        self.async_set_updated_data(snapshot)
         self._maybe_sync_device_registry(snapshot)
+        self.async_set_updated_data(snapshot)
 
     @callback
     def _maybe_sync_device_registry(self, snapshot: GreeDataSnapshot) -> None:
         signature = self._build_device_registry_signature(snapshot)
         if signature == self._device_registry_signature:
             return
-        self._device_registry_signature = signature
         self.async_sync_device_registry(snapshot)
+        self._device_registry_signature = signature
 
     @staticmethod
     def _build_device_registry_signature(

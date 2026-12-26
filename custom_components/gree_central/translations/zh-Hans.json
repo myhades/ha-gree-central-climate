@@ -8,6 +8,13 @@
         "data": {
           "host": "控制器 IP 地址"
         }
+      },
+      "reconfigure": {
+        "title": "修改控制器地址",
+        "description": "请输入同一台格力控制器的新 IP 地址。",
+        "data": {
+          "host": "控制器 IP 地址"
+        }
       }
     },
     "error": {
@@ -16,7 +23,9 @@
       "unknown": "发生未知错误"
     },
     "abort": {
-      "already_configured": "该控制器已经配置"
+      "already_configured": "该控制器已经配置",
+      "reconfigure_successful": "控制器地址已更新",
+      "unique_id_mismatch": "该地址对应另一台控制器，无法替换当前设备"
     }
   },
   "options": {
@@ -30,15 +39,20 @@
       },
       "temp_sensor": {
         "title": "温度传感器",
-        "description": "为 {device_name} ({device_mac}) 设置温度传感器实体，留空则使用默认回退值。分机 {current_index}/{total_devices}。",
+        "description": "为 {device_name} ({device_mac}) 选择温度传感器，留空则使用 26°C 回退值。分机 {current_index}/{total_devices}。",
         "data": {
-          "temp_sensor": "温度传感器实体 ID"
+          "temp_sensor": "温度传感器"
         }
       }
     },
     "error": {
       "invalid_host": "请输入有效的 IP 地址",
       "invalid_entity_id": "请输入有效的实体 ID"
+    }
+  },
+  "exceptions": {
+    "unsupported_ha_version": {
+      "message": "格力中央空调集成需要 Home Assistant {version} 或更新版本。"
     }
   },
   "entity": {

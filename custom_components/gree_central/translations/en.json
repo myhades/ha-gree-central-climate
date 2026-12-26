@@ -8,6 +8,13 @@
         "data": {
           "host": "Controller IP address"
         }
+      },
+      "reconfigure": {
+        "title": "Change controller address",
+        "description": "Enter the new IP address of the same Gree controller.",
+        "data": {
+          "host": "Controller IP address"
+        }
       }
     },
     "error": {
@@ -16,7 +23,9 @@
       "unknown": "Unexpected error"
     },
     "abort": {
-      "already_configured": "This controller is already configured"
+      "already_configured": "This controller is already configured",
+      "reconfigure_successful": "Controller address updated",
+      "unique_id_mismatch": "The address belongs to a different controller"
     }
   },
   "options": {
@@ -30,15 +39,20 @@
       },
       "temp_sensor": {
         "title": "Temperature sensor",
-        "description": "Set the temperature sensor entity for {device_name} ({device_mac}). Leave it blank to use the fallback value. Unit {current_index}/{total_devices}.",
+        "description": "Select a temperature sensor for {device_name} ({device_mac}). Leave it blank to use the fallback 26 C value. Unit {current_index}/{total_devices}.",
         "data": {
-          "temp_sensor": "Temperature sensor entity ID"
+          "temp_sensor": "Temperature sensor"
         }
       }
     },
     "error": {
       "invalid_host": "Enter a valid IP address",
       "invalid_entity_id": "Enter a valid entity_id"
+    }
+  },
+  "exceptions": {
+    "unsupported_ha_version": {
+      "message": "Gree Central Climate requires Home Assistant {version} or newer."
     }
   },
   "entity": {
