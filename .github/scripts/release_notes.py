@@ -52,12 +52,9 @@ def notes(previous: str, target: str, head: str = "HEAD") -> str:
     if not parts:
         raise SystemExit("No changes to release")
 
-    # The last release before 0.4.0 had no HACS manifest.
-    old = None
-    if git("ls-tree", "--name-only", previous, "--", "hacs.json").strip():
-        old = json.loads(git("show", f"{previous}:hacs.json")).get("homeassistant")
+    old = json.loads(git("show", f"{previous}:hacs.json"))["homeassistant"]
     new = json.loads(git("show", f"{head}:hacs.json"))["homeassistant"]
-    if version(new) > (version(old) if old is not None else (0, 0, 0)):
+    if version(new) > version(old):
         parts.insert(0, f"Requires Home Assistant {new} or newer.")
 
     repo = os.environ.get("GITHUB_REPOSITORY", "myhades/ha-gree-central-climate")

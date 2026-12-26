@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       publish:
-        description: Publish from master after full validation (otherwise preview only)
+        description: Publish from main after full validation (otherwise preview only)
         type: boolean
         default: false
 
@@ -25,7 +25,6 @@ env:
 jobs:
   notes:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     outputs:
       body: ${{ steps.generate.outputs.body }}
     steps:
@@ -36,8 +35,8 @@ jobs:
       - name: Check release target
         if: inputs.publish
         run: |
-          if [[ "$GITHUB_REF" != refs/heads/master ]]; then
-            echo "::error::Publish from master only"
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Publish from main only"
             exit 1
           fi
           manifest=custom_components/gree_central/manifest.json
@@ -59,13 +58,12 @@ jobs:
   validate:
     needs: notes
     if: inputs.publish
-    uses: ./.github/workflows/release-validation.yml
+    uses: ./.github/workflows/tests.yml
 
   publish:
     needs: [notes, validate]
-    if: inputs.publish && github.ref == 'refs/heads/master'
+    if: inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       contents: write
     steps:
@@ -75,9 +73,9 @@ jobs:
           NOTES: ${{ fromJSON(needs.notes.outputs.body) }}
         run: |
           repo="repos/$GITHUB_REPOSITORY"
-          master=$(gh api "$repo/git/ref/heads/master" --jq .object.sha)
-          if [[ "$master" != "$GITHUB_SHA" ]]; then
-            echo "::error::master changed during validation"
+          main=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main" != "$GITHUB_SHA" ]]; then
+            echo "::error::main changed during validation"
             exit 1
           fi
           tag="v$VERSION"
