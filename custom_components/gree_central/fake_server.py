@@ -248,7 +248,7 @@ class GreeFakeServer:
                 return
             try:
                 inner_message = ciperDecrypt(pack)
-            except Exception as err:
+            except ValueError as err:
                 _LOGGER.debug(
                     "Unable to decrypt fake-server packet from %s (%s)",
                     host,

@@ -87,7 +87,8 @@ probe's `--verbose` output is separate from Home Assistant's DEBUG logging.
 
 ## Protocol Probe
 
-The repository includes a standalone, read-only diagnostic script. It discovers the
+The standalone, read-only diagnostic script needs the `cryptography` package
+(`python -m pip install cryptography` outside Home Assistant). It discovers the
 controller, negotiates the local AES session, reads the sub-device list, samples the
 fields used by the integration, and probes additional status field names. It never
 sends a `cmd` packet.
