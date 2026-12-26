@@ -8,12 +8,11 @@ from homeassistant.components.climate.const import (
     FAN_HIGH,
     FAN_LOW,
     FAN_MIDDLE,
-    ClimateEntityFeature,
-    HVACMode,
     PRESET_NONE,
     PRESET_SLEEP,
+    ClimateEntityFeature,
+    HVACMode,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_TEMPERATURE,
     ATTR_UNIT_OF_MEASUREMENT,
@@ -21,11 +20,11 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
@@ -36,11 +35,11 @@ from .const import (
     MAX_TEMP,
     MIN_TEMP,
     climate_unique_id,
-    controller_identifier,
     default_indoor_name,
     indoor_identifier,
 )
-from .coordinator import GreeCoordinator
+from .coordinator import GreeConfigEntry, GreeCoordinator
+from .models import GreeDeviceSnapshot
 from .utils import maybe_float
 
 HVAC_MODES = [
@@ -78,14 +77,26 @@ TURBO_STATE_ENABLED_VALUES = frozenset((TURBO_COMMAND_ENABLED, 7))
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: GreeConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Gree climate entities from a config entry."""
     coordinator: GreeCoordinator = entry.runtime_data
-    async_add_entities(
-        [GreeClimateEntity(coordinator, mac) for mac in coordinator.client.subdevice_macs]
-    )
+    known_devices: set[str] = set()
+
+    @callback
+    def async_add_new_devices() -> None:
+        if not coordinator.last_update_success or coordinator.data is None:
+            return
+        new_devices = set(coordinator.data.devices) - known_devices
+        if new_devices:
+            known_devices.update(new_devices)
+            async_add_entities(
+                [GreeClimateEntity(coordinator, mac) for mac in sorted(new_devices)]
+            )
+
+    async_add_new_devices()
+    entry.async_on_unload(coordinator.async_add_listener(async_add_new_devices))
 
 
 class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
@@ -108,6 +119,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
     _attr_precision = PRECISION_WHOLE
     _attr_min_temp = MIN_TEMP
     _attr_max_temp = MAX_TEMP
+    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _enable_turn_on_off_backwards_compatibility = False
 
     def __init__(self, coordinator: GreeCoordinator, subdevice_mac: str) -> None:
@@ -120,7 +132,6 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
             else coordinator.config_entry.data.get(CONF_CONTROLLER_MAC, "unknown")
         )
         self._attr_unique_id = climate_unique_id(controller_mac, subdevice_mac)
-        self._attr_temperature_unit = coordinator.hass.config.units.temperature_unit
         self._current_temperature = DEFAULT_CURRENT_TEMPERATURE
         self._temp_sensor_entity_id = coordinator.temp_sensor_map.get(subdevice_mac)
 
@@ -148,7 +159,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
     @property
     def device_info(self) -> DeviceInfo | None:
         controller = self.coordinator.data.controller
-        if controller is None:
+        if controller is None or self.coordinator.controller_device_id is None:
             return None
 
         snapshot = self.device_snapshot
@@ -160,7 +171,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
                 serial_number=self._subdevice_mac,
                 sw_version=controller.firmware,
                 hw_version=controller.catalog,
-                via_device=controller_identifier(controller.mac),
+                via_device_id=self.coordinator.controller_device_id,
             )
 
         device = snapshot.info
@@ -173,7 +184,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
             serial_number=device.mac,
             sw_version=device.firmware or controller.firmware,
             hw_version=device.catalog,
-            via_device=controller_identifier(controller.mac),
+            via_device_id=self.coordinator.controller_device_id,
         )
 
     @property
@@ -284,8 +295,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         if temperature is None:
             return
 
-        integer = int(temperature)
-        decimal = int(round((temperature - integer) * 10))
+        integer, decimal = divmod(round(float(temperature) * 10), 10)
         await self.coordinator.async_send_command(
             self._subdevice_mac,
             {"SetTem": integer, "Add0.1": decimal},
@@ -338,7 +348,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         )
 
     @property
-    def device_snapshot(self):
+    def device_snapshot(self) -> GreeDeviceSnapshot | None:
         data = self.coordinator.data
         if data is None:
             return None
