@@ -6,7 +6,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "gree_central"
 PLATFORMS = [Platform.CLIMATE]
-MIN_HA_VERSION = "2026.8.0"
+MIN_HA_VERSION = "2026.12.0"
 
 DEFAULT_NAME = "Gree Central Climate"
 DEFAULT_MANUFACTURER = "Gree"

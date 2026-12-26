@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 
 from awesomeversion import AwesomeVersion
 from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
+from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN, MIN_HA_VERSION, PLATFORMS
-from .coordinator import GreeConfigEntry, GreeCoordinator
 
+if TYPE_CHECKING:
+    from .coordinator import GreeConfigEntry
 
-async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Set up the Gree integration."""
-    return True
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GreeConfigEntry) -> bool:
@@ -24,6 +25,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreeConfigEntry) -> bool
             translation_key="unsupported_ha_version",
             translation_placeholders={"version": MIN_HA_VERSION},
         )
+
+    from .coordinator import GreeCoordinator
 
     coordinator = GreeCoordinator(hass, entry)
     entry.runtime_data = coordinator

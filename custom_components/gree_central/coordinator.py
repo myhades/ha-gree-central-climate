@@ -8,9 +8,13 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    UpdateFailed,
+    UpdateFailedUnreachable,
+)
 
-from .bridge import GreeBridgeError, GreeProtocolClient
+from .bridge import CannotConnect, GreeBridgeError, GreeProtocolClient
 from .const import (
     CONF_CONTROLLER_MAC,
     CONF_FAKE_SERVER,
@@ -85,6 +89,8 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
     async def _async_update_data(self) -> GreeDataSnapshot:
         try:
             snapshot = await self.client.async_refresh_all()
+        except (CannotConnect, ConnectionError, TimeoutError) as err:
+            raise UpdateFailedUnreachable(str(err)) from err
         except (GreeBridgeError, OSError) as err:
             raise UpdateFailed(str(err)) from err
 
@@ -109,20 +115,21 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
         controller_device = device_registry.async_get_device_by_identifier(
             controller_id, self.config_entry.entry_id
         )
-        controller_kwargs = {
-            "config_entry_id": self.config_entry.entry_id,
-            "connections": {(dr.CONNECTION_NETWORK_MAC, dr.format_mac(controller.mac))},
-            "identifiers": {controller_id},
-            "manufacturer": controller.manufacturer or DEFAULT_MANUFACTURER,
-            "model": controller.model or controller.model_id,
-            "serial_number": controller.mac,
-            "sw_version": controller.firmware,
-            "hw_version": controller.catalog,
-        }
+        controller_info = dr.DeviceInfo(
+            connections={(dr.CONNECTION_NETWORK_MAC, dr.format_mac(controller.mac))},
+            identifiers={controller_id},
+            manufacturer=controller.manufacturer or DEFAULT_MANUFACTURER,
+            model=controller.model or controller.model_id,
+            serial_number=controller.mac,
+            sw_version=controller.firmware,
+            hw_version=controller.catalog,
+        )
         if controller_device is None:
-            controller_kwargs["name"] = controller.name
+            controller_info.name = controller.name
 
-        controller_device = device_registry.async_get_or_create(**controller_kwargs)
+        controller_device = device_registry.async_get_or_create_from_info(
+            config_entry_id=self.config_entry.entry_id, device_info=controller_info
+        )
         self.controller_device_id = controller_device.id
 
         for device_snapshot in data_snapshot.devices.values():
@@ -131,22 +138,23 @@ class GreeCoordinator(DataUpdateCoordinator[GreeDataSnapshot]):
             indoor_device = device_registry.async_get_device_by_identifier(
                 indoor_id, self.config_entry.entry_id
             )
-            indoor_kwargs = {
-                "config_entry_id": self.config_entry.entry_id,
-                "identifiers": {indoor_id},
-                "manufacturer": device.manufacturer
+            indoor_info = dr.DeviceInfo(
+                identifiers={indoor_id},
+                manufacturer=device.manufacturer
                 or controller.manufacturer
                 or DEFAULT_MANUFACTURER,
-                "model": device.model or device.model_id,
-                "serial_number": device.mac,
-                "sw_version": device.firmware or controller.firmware,
-                "hw_version": device.catalog,
-                "via_device_id": controller_device.id,
-            }
+                model=device.model or device.model_id,
+                serial_number=device.mac,
+                sw_version=device.firmware or controller.firmware,
+                hw_version=device.catalog,
+                via_device_id=controller_device.id,
+            )
             if indoor_device is None:
-                indoor_kwargs["name"] = device.name
+                indoor_info.name = device.name
 
-            device_registry.async_get_or_create(**indoor_kwargs)
+            device_registry.async_get_or_create_from_info(
+                config_entry_id=self.config_entry.entry_id, device_info=indoor_info
+            )
 
     @callback
     def _handle_client_push(self) -> None:

@@ -119,8 +119,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
     _attr_precision = PRECISION_WHOLE
     _attr_min_temp = MIN_TEMP
     _attr_max_temp = MAX_TEMP
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
-    _enable_turn_on_off_backwards_compatibility = False
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
 
     def __init__(self, coordinator: GreeCoordinator, subdevice_mac: str) -> None:
         super().__init__(coordinator)
@@ -188,11 +187,11 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
         )
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         return self._current_temperature
 
     @property
-    def target_temperature(self) -> float:
+    def native_target_temperature(self) -> float:
         snapshot = self.device_snapshot
         if snapshot is None:
             return float(DEFAULT_CURRENT_TEMPERATURE)
@@ -374,7 +373,7 @@ class GreeClimateEntity(CoordinatorEntity[GreeCoordinator], ClimateEntity):
             value = TemperatureConverter.convert(
                 value,
                 source_unit,
-                self._attr_temperature_unit,
+                self.native_temperature_unit,
             )
 
         self._current_temperature = value
