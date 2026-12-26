@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-
 DEFAULT_AC_OPTIONS = {
     "Pow": 0,
     "Mod": 0,

@@ -8,6 +8,7 @@ from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.importlib import async_import_module
 
 from .const import DOMAIN, MIN_HA_VERSION, PLATFORMS
 
@@ -26,9 +27,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreeConfigEntry) -> bool
             translation_placeholders={"version": MIN_HA_VERSION},
         )
 
-    from .coordinator import GreeCoordinator
-
-    coordinator = GreeCoordinator(hass, entry)
+    module = await async_import_module(hass, f"{__package__}.coordinator")
+    coordinator = module.GreeCoordinator(hass, entry)
     entry.runtime_data = coordinator
     try:
         await coordinator.async_config_entry_first_refresh()
